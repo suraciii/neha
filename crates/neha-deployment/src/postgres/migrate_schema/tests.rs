@@ -16,6 +16,7 @@ use super::{
     ContractState, SchemaMigration, SchemaMigrationReport, contract_state, is_pg_deadlock,
     read_version, v78_schema_present, v79_schema_present, v80_schema_present, v81_schema_present,
     v82_schema_present, v83_schema_present, v84_schema_present, v86_schema_present,
+    v87_schema_present,
 };
 use crate::postgres::{test_admin_pool, test_database_url, test_pool, verify_schema_versions};
 use neha_host::HOST_SCHEMA_VERSION;
@@ -165,6 +166,15 @@ async fn assert_offline_backfills_task_state_changed_at(release: i64) {
         statements
             .push("ALTER TABLE mcps DROP COLUMN IF EXISTS user_oauth_clients_json".to_owned());
     }
+    if release < neha::schema::WORK_PLAN_SCHEMA_VERSION {
+        statements.extend([
+            "ALTER TABLE threads DROP COLUMN IF EXISTS plan_json".to_owned(),
+            "ALTER TABLE threads DROP COLUMN IF EXISTS plan_updated_at".to_owned(),
+            "ALTER TABLE threads DROP COLUMN IF EXISTS plan_updated_by".to_owned(),
+            "ALTER TABLE chats DROP COLUMN IF EXISTS work_plan_json".to_owned(),
+            "ALTER TABLE chats DROP COLUMN IF EXISTS work_plan_updated_at".to_owned(),
+        ]);
+    }
     for statement in statements {
         sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(&mut *admin)
@@ -248,6 +258,10 @@ async fn assert_offline_backfills_task_state_changed_at(release: i64) {
             v86_schema_present(&mut owner).await.unwrap(),
             "--expand installs the schema 86 per-member MCP OAuth client column"
         );
+        assert!(
+            v87_schema_present(&mut owner).await.unwrap(),
+            "--expand installs the schema 87 work progress columns"
+        );
         let before: Option<i64> = sqlx::query_scalar(
             "SELECT state_changed_at FROM tasks \
                  WHERE space_id = $1::uuid AND task_id = $2",
@@ -270,6 +284,10 @@ async fn assert_offline_backfills_task_state_changed_at(release: i64) {
     assert!(
         v86_schema_present(&mut owner).await.unwrap(),
         "--offline installs the schema 86 per-member MCP OAuth client column"
+    );
+    assert!(
+        v87_schema_present(&mut owner).await.unwrap(),
+        "--offline installs the schema 87 work progress columns"
     );
     drop(owner);
 
@@ -887,6 +905,10 @@ async fn postgres_v39_expand_and_contract_drop_retired_tables_and_advance_versio
     assert!(
         super::v86_schema_present(&mut transaction).await.unwrap(),
         "expand must add the schema 86 per-member MCP OAuth client column"
+    );
+    assert!(
+        super::v87_schema_present(&mut transaction).await.unwrap(),
+        "expand must add the schema 87 work progress columns"
     );
     assert!(
         super::v69_schema_present(&mut transaction).await.unwrap(),
@@ -1699,6 +1721,11 @@ async fn postgres_v69_expand_installs_v70_v71_and_keeps_exact_totals_until_contr
         "ALTER TABLE tasks DROP COLUMN archived_at",
         "ALTER TABLE tasks DROP COLUMN state_changed_at",
         "ALTER TABLE threads DROP COLUMN archived_at",
+        "ALTER TABLE threads DROP COLUMN plan_json",
+        "ALTER TABLE threads DROP COLUMN plan_updated_at",
+        "ALTER TABLE threads DROP COLUMN plan_updated_by",
+        "ALTER TABLE chats DROP COLUMN work_plan_json",
+        "ALTER TABLE chats DROP COLUMN work_plan_updated_at",
     ] {
         sqlx::query(statement).execute(&mut *conn).await.unwrap();
     }
@@ -1817,6 +1844,14 @@ async fn postgres_v69_expand_installs_v70_v71_and_keeps_exact_totals_until_contr
     assert!(
         super::v76_schema_present(&mut conn).await.unwrap(),
         "expand must install the schema 76 memory-tombstone table and scope index"
+    );
+    assert!(
+        super::v86_schema_present(&mut conn).await.unwrap(),
+        "expand must install the schema 86 per-member MCP OAuth client column"
+    );
+    assert!(
+        super::v87_schema_present(&mut conn).await.unwrap(),
+        "expand must install the schema 87 work progress columns"
     );
     assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
     assert_eq!(
@@ -2657,6 +2692,7 @@ async fn offline_and_contract_preserve_space_limits_from_a_previous_writer() {
     assert!(super::v83_schema_present(&mut conn).await.unwrap());
     assert!(super::v84_schema_present(&mut conn).await.unwrap());
     assert!(super::v86_schema_present(&mut conn).await.unwrap());
+    assert!(super::v87_schema_present(&mut conn).await.unwrap());
 
     // A writer that still names no limits_json column leaves it NULL;
     // contract preserves both rows.
@@ -2733,8 +2769,9 @@ async fn offline_and_contract_preserve_space_limits_from_a_previous_writer() {
     drop_test_schema(&url, &schema).await.unwrap();
 }
 
-/// `--expand` installs the schema 86 per-member MCP OAuth client column
-/// without touching the rows a schema-84 writer keeps inserting; `--contract` preserves every
+/// `--expand` installs the schema 86 per-member MCP OAuth client column and
+/// the schema 87 work progress columns without touching the rows an older
+/// writer keeps inserting; `--contract` preserves every
 /// application policy value that writer stored.
 #[tokio::test]
 async fn expand_and_contract_preserve_computer_app_policy_from_a_previous_writer() {
@@ -2750,6 +2787,15 @@ async fn expand_and_contract_preserve_computer_app_policy_from_a_previous_writer
         .execute(&mut *conn)
         .await
         .unwrap();
+    for statement in [
+        "ALTER TABLE threads DROP COLUMN plan_json",
+        "ALTER TABLE threads DROP COLUMN plan_updated_at",
+        "ALTER TABLE threads DROP COLUMN plan_updated_by",
+        "ALTER TABLE chats DROP COLUMN work_plan_json",
+        "ALTER TABLE chats DROP COLUMN work_plan_updated_at",
+    ] {
+        sqlx::query(statement).execute(&mut *conn).await.unwrap();
+    }
     sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
         .bind(OLDEST_SUPPORTED_SPACE_VERSION)
         .execute(&mut *conn)
@@ -2767,8 +2813,9 @@ async fn expand_and_contract_preserve_computer_app_policy_from_a_previous_writer
     .await
     .unwrap();
 
-    // A schema-84 writer may leave the application policy columns NULL;
-    // the schema 86 per-member MCP OAuth client column is absent.
+    // An older writer may leave the application policy columns NULL; the
+    // schema 86 MCP OAuth client column and schema 87 work progress columns
+    // are absent.
     {
         let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
             .await
@@ -2792,8 +2839,9 @@ async fn expand_and_contract_preserve_computer_app_policy_from_a_previous_writer
     assert!(super::v83_schema_present(&mut conn).await.unwrap());
     assert!(super::v84_schema_present(&mut conn).await.unwrap());
     assert!(super::v86_schema_present(&mut conn).await.unwrap());
+    assert!(super::v87_schema_present(&mut conn).await.unwrap());
 
-    // A schema-84 writer records grants and the foreground policy while
+    // An older writer records grants and the foreground policy while
     // expand installs the newer objects without rewriting them.
     let grants = r#"[{"app_id":"com.example.notes","app_name":"Notes","allow_foreground":true,"granted_at":1700000000000000}]"#;
     {
@@ -3013,6 +3061,10 @@ async fn offline_migration_backfills_schema_78_command_actors_from_a_previous_wr
     assert!(
         v86_schema_present(&mut conn).await.unwrap(),
         "offline migration installs the per-member MCP OAuth client column"
+    );
+    assert!(
+        v87_schema_present(&mut conn).await.unwrap(),
+        "offline migration installs the work progress columns"
     );
     let actors = actor_map(read_command_actors(&mut conn, space).await);
     assert_eq!(
@@ -3582,6 +3634,11 @@ async fn contract_refuses_missing_baseline_catalog_objects() {
         "ALTER TABLE tasks DROP COLUMN archived_at",
         "ALTER TABLE tasks DROP COLUMN state_changed_at",
         "ALTER TABLE mcps DROP COLUMN user_oauth_clients_json",
+        "ALTER TABLE threads DROP COLUMN plan_json",
+        "ALTER TABLE threads DROP COLUMN plan_updated_at",
+        "ALTER TABLE threads DROP COLUMN plan_updated_by",
+        "ALTER TABLE chats DROP COLUMN work_plan_json",
+        "ALTER TABLE chats DROP COLUMN work_plan_updated_at",
         "ALTER TABLE background_processes DROP COLUMN agent_tool",
         "ALTER TABLE background_processes DROP COLUMN agent_session_id",
         "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
@@ -3601,7 +3658,7 @@ async fn contract_refuses_missing_baseline_catalog_objects() {
     assert!(
         matches!(&contract_error, PostgresError::Config(_))
             && contract_error.to_string().contains(
-                "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81/82/83/84/86 objects"
+                "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81/82/83/84/86/87 objects"
             )
             && contract_error
                 .to_string()
@@ -3630,6 +3687,7 @@ async fn contract_refuses_missing_baseline_catalog_objects() {
     assert!(super::v83_schema_present(&mut conn).await.unwrap());
     assert!(super::v84_schema_present(&mut conn).await.unwrap());
     assert!(super::v86_schema_present(&mut conn).await.unwrap());
+    assert!(super::v87_schema_present(&mut conn).await.unwrap());
     assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
     drop(conn);
     admin.close().await;

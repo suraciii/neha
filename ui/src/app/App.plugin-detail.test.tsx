@@ -81,7 +81,7 @@ describe("installed package details shell", () => {
       expect(view.baseElement.querySelector('input[name="connection_token_s2"]')).toBeTruthy(),
     );
     expect(connections.querySelector('input[name="connection_token_s2"]')).toBeTruthy();
-    expect(button(view, "Use access token")).toBeTruthy();
+    expect(maybeButton(view, "Use access token")).toBeNull();
   });
 
   it("lets a Member read the package and connect a personal credential", async () => {
@@ -99,9 +99,9 @@ describe("installed package details shell", () => {
     expect(view.baseElement.textContent).toContain("Sign-in required");
     expect(view.baseElement.querySelector('[data-connection-server="s2"]')).toBeTruthy();
 
-    if (!view.baseElement.querySelector('input[name="connection_token_s2"]')) {
-      click(button(view, "Use access token"));
-    }
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('input[name="connection_token_s2"]')).toBeTruthy(),
+    );
     const token = element<HTMLInputElement>(view, 'input[name="connection_token_s2"]');
     const submit = element<HTMLButtonElement>(
       view,

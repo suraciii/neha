@@ -1006,6 +1006,10 @@ export default function LibraryPage(props: LibraryPageProps) {
         onOAuthInfo={actions.serverOAuthInfo}
         onOAuthClientSet={actions.setServerOAuthClient}
         onOAuthClientClear={actions.clearServerOAuthClient}
+        signingInServer={library.signingInServer()}
+        signingInUrl={library.signingInUrl()}
+        signInFallback={library.signInFallback()}
+        onCancelSignIn={actions.cancelServerSignIn}
         serverTools={library.serverTools()}
         skillDetails={library.skillDetails()}
         capabilityRevision={library.capabilityRevision()}
@@ -1398,19 +1402,6 @@ export default function LibraryPage(props: LibraryPageProps) {
           scrollEl = element;
         }}
       >
-        <Show when={library.signInFallback()}>
-          {(address) => (
-            <Banner tone="info" role="status" class="library__signin" data-sign-in-fallback>
-              <span>
-                {t("integrations.signInBlocked")}{" "}
-                <a href={address()} target="_blank" rel="noopener noreferrer">
-                  {address()}
-                </a>
-              </span>
-            </Banner>
-          )}
-        </Show>
-
         <Show when={library.sourcePreview()}>
           {(preview) => previewView(() => preview().view, true)}
         </Show>
@@ -1474,6 +1465,9 @@ export default function LibraryPage(props: LibraryPageProps) {
                   });
                 }}
                 personalPreview={library.personalUrlPreview()?.view ?? null}
+                signInFallback={
+                  library.signingInServer() === null ? library.signInFallback() : null
+                }
                 catalogPreviewOnly={
                   previewOrigin() === "catalog" && library.personalUrlPreview() !== null
                 }
@@ -1593,6 +1587,10 @@ export default function LibraryPage(props: LibraryPageProps) {
                     onServerOAuthInfo={actions.serverOAuthInfo}
                     onServerOAuthClientSet={actions.setServerOAuthClient}
                     onServerOAuthClientClear={actions.clearServerOAuthClient}
+                    signingInServer={library.signingInServer()}
+                    signingInUrl={library.signingInUrl()}
+                    signInFallback={library.signInFallback()}
+                    onCancelServerSignIn={actions.cancelServerSignIn}
                     onBotServer={async (bot, server, enabled) => {
                       return actions.setBotIntegration(bot, server, enabled);
                     }}

@@ -31,6 +31,14 @@
     overflow-wrap: anywhere;
   }
 
+  /* A badge whose label may wrap instead of forcing its row wider. */
+  .badge--wrap {
+    height: auto;
+    min-height: var(--h-badge);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .badge--pulse .badge__dot {
     animation: state-pill-pulse var(--dur-pulse) var(--ease-soft) infinite;
   }

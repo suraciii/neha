@@ -1546,6 +1546,8 @@ mod tests {
                     waiting: None,
                     background: None,
                     last_message_preview: None,
+                    work_plan: None,
+                    work_plan_summary: None,
                 },
             );
         }

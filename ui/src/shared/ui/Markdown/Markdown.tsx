@@ -503,7 +503,7 @@ function renderCodeBlock(code: string, lang?: string | null): JSX.Element {
     return <MermaidBlock code={code} lang={lang} onExpandDiagram={onExpandDiagram()} />;
   }
   if (normalized === "vega-lite" || normalized === "vegalite") {
-    return <VegaChartBlock code={code} lang={lang} />;
+    return <VegaChartBlock code={code} lang={lang} onExpandDiagram={onExpandDiagram()} />;
   }
   return <CodeBlock code={code} lang={lang} />;
 }

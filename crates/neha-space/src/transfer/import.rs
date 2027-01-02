@@ -903,6 +903,9 @@ fn apply_inline_transform(
             let status = required_text(row, schema, "last_run_status")?.to_owned();
             if matches!(status.as_str(), "working" | "waiting") {
                 set_text(row, schema, "last_run_status", "idle".to_owned())?;
+                set_null(row, schema, "plan_json")?;
+                set_null(row, schema, "plan_updated_at")?;
+                set_null(row, schema, "plan_updated_by")?;
             }
         }
         "standing_firings" => {
@@ -921,6 +924,8 @@ fn apply_inline_transform(
                 let failed = required_int(row, schema, "failed")? != 0;
                 set_null(row, schema, "active_run_id")?;
                 set_null(row, schema, "plan_json")?;
+                set_null(row, schema, "work_plan_json")?;
+                set_null(row, schema, "work_plan_updated_at")?;
                 set_null(row, schema, "waiting_json")?;
                 if matches!(status.as_str(), "working" | "waiting") {
                     let next = if failed { "failed" } else { "idle" };

@@ -207,7 +207,11 @@ pub fn plan_restart_step_closure(
                 }
                 continue;
             }
-            state.plan_write(run.id, next_step, &call.call)?;
+            if state.plan_write(run.id, next_step, &call.call).is_none()
+                && state.memory_answer(run.id, next_step, &call.call).is_none()
+            {
+                return None;
+            }
             continue;
         }
         if is_vault_call(call) {
@@ -514,8 +518,8 @@ fn subagent_call_finished(
 /// Returns the answer the Model reads for one replayed plan call.
 ///
 /// A successful plan call's answer is derived from the list the record keeps.
-/// A refused call recorded no plan, and the record's reply keeps the refusal
-/// the Model read.
+/// A refused call recorded no plan; the record keeps its refusal as a memory
+/// answer, or, in an older record, in the reply's refusal field.
 fn replayed_plan_answer(
     state: &State,
     run: Id,
@@ -524,6 +528,9 @@ fn replayed_plan_answer(
 ) -> Result<String, String> {
     if let Some(entries) = state.plan_write(run, step, &call.call) {
         return Ok(neha_loop::tools::plan_output(entries));
+    }
+    if let Some(answer) = state.memory_answer(run, step, &call.call) {
+        return Ok(answer.to_owned());
     }
 
     call.refused
@@ -1031,7 +1038,12 @@ fn call_result(
         }
         let answer = state
             .plan_write(run, step, &call.call)
-            .map(neha_loop::tools::plan_output);
+            .map(neha_loop::tools::plan_output)
+            .or_else(|| {
+                state
+                    .memory_answer(run, step, &call.call)
+                    .map(str::to_owned)
+            });
         let answer = match answer {
             Some(entries) => Some(entries),
             None => call.refused.clone(),
@@ -1516,6 +1528,9 @@ pub fn prepare_resume_with(
                 if state
                     .plan_write(run.id, recorded.step, &call.call)
                     .is_some()
+                    || state
+                        .memory_answer(run.id, recorded.step, &call.call)
+                        .is_some()
                     || call.refused.is_some()
                 {
                     after_wait = true;
@@ -2055,8 +2070,9 @@ pub fn prepare_recovery_with(
             from = index + 1;
             continue;
         }
-        // A refused plan call never wrote a plan, and its refusal is the
-        // result the reply keeps; a successful one has the list it wrote.
+        // A refused plan call never wrote a plan; its refusal is recorded as
+        // a memory answer (or, in an older record, in the reply), while a
+        // successful one has the list it wrote.
         if is_plan_call(call) {
             if call.refused.is_some() {
                 // A refusal recorded before the tool existed kept the failed
@@ -2073,7 +2089,9 @@ pub fn prepare_recovery_with(
                 from = index + 1;
                 continue;
             }
-            if state.plan_write(run.id, next_step, &call.call).is_some() {
+            if state.plan_write(run.id, next_step, &call.call).is_some()
+                || state.memory_answer(run.id, next_step, &call.call).is_some()
+            {
                 from = index + 1;
                 continue;
             }
@@ -2437,7 +2455,14 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
         );
         let task_context =
             Box::pin(super::prompt::load_task_context(store.backend(), &snapshot)).await;
+        let current_progress = Box::pin(super::prompt::load_current_progress(
+            store.backend(),
+            state,
+            &snapshot,
+        ))
+        .await;
         super::prompt::append_task_context(&mut history, task_context.as_deref());
+        super::prompt::append_current_progress(&mut history, current_progress.as_deref());
         let referenced_threads = Box::pin(super::prompt::load_referenced_threads_note(
             store.backend(),
             state,
@@ -3206,6 +3231,104 @@ mod tests {
             Some("invalid ask_user arguments")
         );
         assert_eq!(plan.history[1].content.as_deref(), Some("finished output"));
+    }
+
+    #[test]
+    fn a_refused_plan_call_reads_its_recorded_answer() {
+        let run = run();
+        let id = run.id;
+        let refusal = "The plan was not changed: this Task is assigned to another Bot.";
+        let mut state = state_with(
+            run,
+            vec![reply(
+                id,
+                1,
+                vec![recorded_call("call-plan", neha_loop::tools::PLAN, None)],
+            )],
+        );
+        state
+            .memory_answers
+            .insert((id, 1, "call-plan".to_owned()), refusal.to_owned());
+        let mcp = McpCatalog::build(Vec::new());
+
+        let result = recorded_call_result(&state, id, &mcp, "call-plan")
+            .unwrap()
+            .expect("a refused plan call keeps its recorded answer");
+        assert_eq!(result.text, refusal);
+    }
+
+    #[test]
+    fn prepare_recovery_replays_a_refused_plan_before_a_finished_action() {
+        let mut run = run();
+        let finished = action(
+            "shell",
+            true,
+            ActionStatusRecorded::Succeeded,
+            "finished output",
+        );
+        run.actions = vec![finished];
+        let id = run.id;
+        let refusal = "The plan was not changed: this Task is assigned to another Bot.";
+        let mut state = state_with(
+            run.clone(),
+            vec![reply(
+                id,
+                1,
+                vec![
+                    recorded_call("call-plan", neha_loop::tools::PLAN, None),
+                    recorded_call("call-shell", "shell", None),
+                    recorded_call("call-next", "shell", None),
+                ],
+            )],
+        );
+        state
+            .memory_answers
+            .insert((id, 1, "call-plan".to_owned()), refusal.to_owned());
+        let mcp = McpCatalog::build(Vec::new());
+        let input = recovery_input(&state, &run, &mcp);
+
+        let plan = prepare_recovery(&state, &run, input, &HashMap::new())
+            .expect("a refused plan call before a finished Action must recover cleanly");
+        let RecoveryPlan::Continue(plan) = plan else {
+            panic!("the unfinished step continues from the remaining call");
+        };
+        let resume = plan.resume.expect("the step builds a Resume");
+        assert_eq!(
+            resume.from, 2,
+            "both the refused plan and finished Action replay"
+        );
+        assert_eq!(plan.history.len(), 2);
+        assert_eq!(plan.history[0].content.as_deref(), Some(refusal));
+        assert_eq!(plan.history[1].content.as_deref(), Some("finished output"));
+    }
+
+    #[test]
+    fn restart_step_closure_accepts_a_refused_plan_before_the_unfinished_action() {
+        let mut run = run();
+        let id = run.id;
+        let unfinished =
+            restart_closed_action(neha_loop::tools::SHELL, RESTART_UNKNOWN_TIER2_MARKER, false);
+        run.actions = vec![unfinished];
+        let mut state = state_with(
+            run.clone(),
+            vec![reply(
+                id,
+                1,
+                vec![
+                    recorded_call("call-plan", neha_loop::tools::PLAN, None),
+                    recorded_call("call-shell", neha_loop::tools::SHELL, None),
+                ],
+            )],
+        );
+        state
+            .memory_answers
+            .insert((id, 1, "call-plan".to_owned()), "refused".to_owned());
+        let mcp = McpCatalog::build(Vec::new());
+
+        let plan = plan_restart_step_closure(&state, &run, &[], &mcp)
+            .expect("the recorded plan answer closes the step before the unfinished action");
+        assert_eq!(plan.action_position, 1);
+        assert_eq!(plan.tool_calls, 2);
     }
 
     #[test]

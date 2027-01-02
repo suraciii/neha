@@ -1630,6 +1630,8 @@ async fn automation_changes_update_the_wakeup_index_in_the_same_transaction() {
             status: neha_record::state::ChatStatus::Idle,
             active_run: None,
             plan: None,
+            work_plan_summary: None,
+            work_plan: None,
             waiting: None,
             background: None,
             last_message_preview: None,

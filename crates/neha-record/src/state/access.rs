@@ -587,7 +587,7 @@ pub trait StateAccess: StateCollections {
             }
             None => (ChatStatus::Idle, None),
         };
-        let plan = match active_run {
+        let legacy_plan = match active_run {
             Some(run) => self.run(&run).and_then(|run| {
                 let total = run.plan.len();
                 (total > 0).then(|| PlanProgress {
@@ -601,6 +601,11 @@ pub trait StateAccess: StateCollections {
             }),
             None => None,
         };
+        let plan = self
+            .chat(&chat)
+            .and_then(|chat| chat.work_plan_summary.as_ref())
+            .and_then(super::WorkPlanSummary::progress)
+            .or(legacy_plan);
         let waiting = match active_run {
             Some(run) => self.run(&run).and_then(|run| run.waiting.clone()),
             None => None,
@@ -639,6 +644,7 @@ pub trait StateAccess: StateCollections {
                         .count(),
                     total: run.plan.len(),
                 }),
+                work_plan_summary: None,
                 can_stop: None,
             })
             .collect();

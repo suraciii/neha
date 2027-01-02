@@ -530,6 +530,8 @@ fn normalize_export_row(
             if active || matches!(status.as_str(), "working" | "waiting") {
                 set_row_null(row, "active_run_id");
                 set_row_null(row, "plan_json");
+                set_row_null(row, "work_plan_json");
+                set_row_null(row, "work_plan_updated_at");
                 set_row_null(row, "waiting_json");
                 if matches!(status.as_str(), "working" | "waiting") {
                     set_row_text(row, "status", if failed != 0 { "failed" } else { "idle" });
@@ -550,6 +552,9 @@ fn normalize_export_row(
             let status = row_text("threads", row, "last_run_status")?.to_owned();
             if matches!(status.as_str(), "working" | "waiting") {
                 set_row_text(row, "last_run_status", "idle");
+                set_row_null(row, "plan_json");
+                set_row_null(row, "plan_updated_at");
+                set_row_null(row, "plan_updated_by");
             }
         }
         "standing_firings" => {
@@ -2622,8 +2627,10 @@ mod tests {
         ] {
             sqlx::query(
                 "INSERT INTO chats (chat_id, owner_id, bot_id, status, active_run_id, plan_json, \
-                 waiting_json, failed) VALUES (?, ?, 'bot-1', ?, ?, '[]', \
-                 '{\"reason\":\"control\"}', ?)",
+                 work_plan_json, work_plan_updated_at, waiting_json, failed) \
+                 VALUES (?, ?, 'bot-1', ?, ?, '[]', \
+                 '[{\"title\":\"Ship\",\"state\":\"doing\",\"note\":\"waiting\"}]', \
+                 1234, '{\"reason\":\"control\"}', ?)",
             )
             .bind(chat)
             .bind(&fixture.owner_id)
@@ -2654,8 +2661,10 @@ mod tests {
         for (thread, status) in [("thread-1", "working"), ("thread-2", "failed")] {
             sqlx::query(
                 "INSERT INTO threads (thread_id, group_id, author, preview, created, created_seq, \
-                 reply_count, participants_json, last_activity, last_activity_seq, last_run_status) \
-                 VALUES (?, 'group-1', ?, 'preview', 100, 1, 0, '[]', 100, 1, ?)",
+                 reply_count, participants_json, last_activity, last_activity_seq, last_run_status, \
+                 plan_json, plan_updated_at, plan_updated_by) \
+                 VALUES (?, 'group-1', ?, 'preview', 100, 1, 0, '[]', 100, 1, ?, \
+                 '[{\"title\":\"Ship\",\"state\":\"doing\"}]', 1234, 'bot-1')",
             )
             .bind(thread)
             .bind(&fixture.owner_id)
@@ -2839,7 +2848,13 @@ mod tests {
             .find(|row| row.get("chat_id") == Some(&json!("chat-1")))
             .unwrap();
         assert_eq!(active_chat.get("status"), Some(&json!("idle")));
-        for cleared in ["active_run_id", "plan_json", "waiting_json"] {
+        for cleared in [
+            "active_run_id",
+            "plan_json",
+            "work_plan_json",
+            "work_plan_updated_at",
+            "waiting_json",
+        ] {
             assert_eq!(
                 active_chat.get(cleared),
                 Some(&Value::Null),
@@ -2858,6 +2873,14 @@ mod tests {
             .unwrap();
         assert_eq!(idle_chat.get("status"), Some(&json!("idle")));
         assert_eq!(idle_chat.get("plan_json"), Some(&json!("[]")));
+        assert_eq!(
+            idle_chat.get("work_plan_json"),
+            Some(&json!(
+                r#"[{"title":"Ship","state":"doing","note":"waiting"}]"#
+            )),
+            "an idle Chat keeps its work progress"
+        );
+        assert_eq!(idle_chat.get("work_plan_updated_at"), Some(&json!(1234)));
 
         let groups = rows_of(&entries, "groups");
         let active_group = groups
@@ -2868,14 +2891,28 @@ mod tests {
         assert_eq!(active_group.get("active_runs_json"), Some(&json!("[]")));
 
         let threads = rows_of(&entries, "threads");
+        let working_thread = threads
+            .iter()
+            .find(|row| row.get("thread_id") == Some(&json!("thread-1")))
+            .unwrap();
+        assert_eq!(working_thread.get("last_run_status"), Some(&json!("idle")));
+        for cleared in ["plan_json", "plan_updated_at", "plan_updated_by"] {
+            assert_eq!(
+                working_thread.get(cleared),
+                Some(&Value::Null),
+                "threads.{cleared}"
+            );
+        }
+        let failed_thread = threads
+            .iter()
+            .find(|row| row.get("thread_id") == Some(&json!("thread-2")))
+            .unwrap();
         assert_eq!(
-            threads
-                .iter()
-                .find(|row| row.get("thread_id") == Some(&json!("thread-1")))
-                .unwrap()
-                .get("last_run_status"),
-            Some(&json!("idle"))
+            failed_thread.get("plan_json"),
+            Some(&json!(r#"[{"title":"Ship","state":"doing"}]"#))
         );
+        assert_eq!(failed_thread.get("plan_updated_at"), Some(&json!(1234)));
+        assert_eq!(failed_thread.get("plan_updated_by"), Some(&json!("bot-1")));
         assert_eq!(
             threads
                 .iter()

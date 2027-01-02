@@ -341,6 +341,7 @@ describe("i18n", () => {
       "Funnel",
       "Gmail",
       "GitHub",
+      "Google",
       "Grace",
       "Linux",
       "Linear",

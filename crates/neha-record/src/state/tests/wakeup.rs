@@ -2000,6 +2000,7 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
             | EventKind::MemoryAnswered
             | EventKind::ChatCompacted
             | EventKind::RunPlanned
+            | EventKind::PlanUpdated
             | EventKind::VaultRemoved
             | EventKind::VaultUsed
             | EventKind::VaultUpdated

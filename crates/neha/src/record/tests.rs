@@ -5,13 +5,14 @@ use super::{
     FileError, GroupCanvasSaved, Handoff, MAX_APP_CONTEXT_ENTRY_BYTES, MAX_CARD_CSP_BYTES,
     MAX_CARD_PERMISSIONS, MAX_CARD_VALUE_BYTES, MAX_CONTROL_REQUEST_TEXT_BYTES,
     MAX_DESCRIPTION_CHARS, MAX_GROUP_CANVAS_BYTES, MAX_HANDOFF_HOPS, MAX_INSTRUCTIONS_BYTES,
-    MAX_MESSAGE_FILES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES,
-    MAX_PLUGIN_SKIPPED_LINES, MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES,
-    MemoryAdded, MessageAdded, MessageSourceChannel, PAGE_CARD_KIND, PluginInstalled,
-    PluginReported, QUESTION_CARD_KIND, QuestionAnswer, QuestionDecision, QuestionInput,
-    RetiredField, RunAccess, RunResumeReason, RunResumed, RunStep, RunWaitReason, RunWaiting,
-    ScreenGeometry, SkillAdded, SkillFile, SkillLibrary, SkillScript, SkillUpdated, SkippedCall,
-    SpaceReviewModel, TaskState, VaultRequested, VaultSaved, VaultUpdated,
+    MAX_MESSAGE_FILES, MAX_PLAN_ENTRIES, MAX_PLAN_NOTE_CHARS, MAX_PLAN_TITLE_BYTES,
+    MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES, MAX_PLUGIN_SOURCE_IDENTITY_BYTES,
+    MAX_RESUME_INSTRUCTION_BYTES, MemoryAdded, MessageAdded, MessageSourceChannel, PAGE_CARD_KIND,
+    PlanEntry, PlanState, PluginInstalled, PluginReported, QUESTION_CARD_KIND, QuestionAnswer,
+    QuestionDecision, QuestionInput, RetiredField, RunAccess, RunResumeReason, RunResumed, RunStep,
+    RunWaitReason, RunWaiting, ScreenGeometry, SkillAdded, SkillFile, SkillLibrary, SkillScript,
+    SkillUpdated, SkippedCall, SpaceReviewModel, TaskState, VaultRequested, VaultSaved,
+    VaultUpdated,
 };
 use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
@@ -3615,6 +3616,169 @@ fn a_plan_write_rejects_what_its_schema_forbids() {
 }
 
 #[test]
+fn a_plan_entry_note_is_optional_one_line_and_bounded() {
+    let entry = |note: Option<&str>| PlanEntry {
+        title: "Ship the report".to_owned(),
+        state: PlanState::Doing,
+        note: note.map(str::to_owned),
+    };
+    assert!(entry(None).validate().is_ok());
+    assert!(entry(Some("PR #12 merged")).validate().is_ok());
+    // The limit counts Unicode characters, not bytes.
+    assert!(
+        entry(Some(&"证".repeat(MAX_PLAN_NOTE_CHARS)))
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        entry(Some(&"x".repeat(MAX_PLAN_NOTE_CHARS + 1)))
+            .validate()
+            .is_err()
+    );
+    for invalid in ["", "   ", "two\nlines", "tab\there", "bell\u{7}"] {
+        assert!(
+            entry(Some(invalid)).validate().is_err(),
+            "note {invalid:?} must be refused"
+        );
+    }
+    // A record written before the note field existed decodes with none, and
+    // an omitted note is not serialized.
+    let old: PlanEntry = serde_json::from_value(serde_json::json!({
+        "title": "Old step",
+        "state": "done",
+    }))
+    .unwrap();
+    assert_eq!(old.note, None);
+    assert_eq!(
+        serde_json::to_value(&old).unwrap(),
+        serde_json::json!({"title": "Old step", "state": "done"})
+    );
+}
+
+#[test]
+fn a_work_plan_event_validates_writes_and_clears() {
+    let chat = Id::new();
+    let thread = Id::new();
+    let run = Id::new();
+    let write =
+        |run: Option<Id>, step: Option<u32>, call: Option<&str>, entries: serde_json::Value| {
+            let mut value = serde_json::json!({
+                "chat": chat,
+                "thread": thread,
+                "entries": entries,
+            });
+            if let Some(run) = run {
+                value["run"] = serde_json::json!(run);
+            }
+            if let Some(step) = step {
+                value["step"] = serde_json::json!(step);
+            }
+            if let Some(call) = call {
+                value["call"] = serde_json::json!(call);
+            }
+            value
+        };
+    let entries = serde_json::json!([
+        {"title": "Read the logs", "state": "done", "note": "found the cause"},
+        {"title": "Ship the fix", "state": "doing"},
+    ]);
+    assert!(
+        EventKind::PlanUpdated
+            .decode(&write(Some(run), Some(1), Some("call-1"), entries.clone()))
+            .is_ok()
+    );
+    // A User clear names no Run, step, or call and holds an empty list.
+    let clear = serde_json::json!({"chat": chat, "entries": []});
+    assert!(EventKind::PlanUpdated.decode(&clear).is_ok());
+    let thread_clear = serde_json::json!({"chat": chat, "thread": thread, "entries": []});
+    assert!(EventKind::PlanUpdated.decode(&thread_clear).is_ok());
+    // A clear holds no entries: a non-empty list must name its Run.
+    assert!(
+        EventKind::PlanUpdated
+            .decode(&write(None, None, None, entries.clone()))
+            .is_err()
+    );
+
+    // A write needs its run, step, and non-blank call; a clear names none.
+    assert!(
+        EventKind::PlanUpdated
+            .decode(&write(Some(run), None, Some("call-1"), entries.clone()))
+            .is_err()
+    );
+    assert!(
+        EventKind::PlanUpdated
+            .decode(&write(Some(run), Some(1), Some("  "), entries.clone()))
+            .is_err()
+    );
+    assert!(
+        EventKind::PlanUpdated
+            .decode(&write(None, Some(1), None, entries.clone()))
+            .is_err()
+    );
+    // Unknown top-level fields stay refused, and notes keep the entry bounds.
+    let mut extra = write(Some(run), Some(1), Some("call-1"), entries);
+    extra["unexpected"] = serde_json::json!(true);
+    assert!(EventKind::PlanUpdated.decode(&extra).is_err());
+    let bad_note = serde_json::json!([
+        {"title": "Ship", "state": "done", "note": "line\nbreak"}
+    ]);
+    assert!(
+        EventKind::PlanUpdated
+            .decode(&write(Some(run), Some(1), Some("call-1"), bad_note))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_work_plan_event_enforces_its_author_boundary() {
+    let user = Id::new();
+    let bot = Id::new();
+    let write = serde_json::json!({
+        "chat": Id::new(),
+        "run": Id::new(),
+        "step": 1,
+        "call": "call-1",
+        "entries": [],
+    });
+    let clear = serde_json::json!({"chat": Id::new(), "entries": []});
+    assert!(
+        EventDraft::new(EventKind::PlanUpdated, Author::Bot(bot), write.clone())
+            .acting(user)
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        EventDraft::new(EventKind::PlanUpdated, Author::Bot(bot), write.clone())
+            .validate()
+            .is_err()
+    );
+    assert!(
+        EventDraft::new(EventKind::PlanUpdated, Author::User(user), clear.clone())
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        EventDraft::new(EventKind::PlanUpdated, Author::User(user), clear)
+            .acting(user)
+            .validate()
+            .is_err()
+    );
+    // The author and the Run binding must agree: a Bot write names its Run,
+    // and a User clear names none.
+    let bot_clear = serde_json::json!({"chat": Id::new(), "entries": []});
+    assert!(matches!(
+        EventDraft::new(EventKind::PlanUpdated, Author::Bot(bot), bot_clear)
+            .acting(user)
+            .validate(),
+        Err(EventDataError::Author)
+    ));
+    assert!(matches!(
+        EventDraft::new(EventKind::PlanUpdated, Author::User(user), write).validate(),
+        Err(EventDataError::Author)
+    ));
+}
+
+#[test]
 fn a_memory_answer_rejects_a_blank_call() {
     let value = serde_json::json!({
         "run": Id::new(),
@@ -4391,7 +4555,8 @@ fn every_event_kind_enforces_its_author_boundary() {
         | EventKind::TaskUpdated
         | EventKind::TaskStateChanged
         | EventKind::MessageAdded
-        | EventKind::FileAdded => AuthorRule::UserOrActingBot,
+        | EventKind::FileAdded
+        | EventKind::PlanUpdated => AuthorRule::UserOrActingBot,
         EventKind::ThreadArchived => AuthorRule::UserOnly,
         EventKind::MemoryRemoved | EventKind::VaultRemoved => AuthorRule::Removed,
         EventKind::VaultUpdated => AuthorRule::VaultUpdated,

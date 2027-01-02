@@ -14,7 +14,7 @@ use neha::id::Id;
 use neha::record::{
     Author, EventDraft, EventKind, FileAdded, GroupBotSubscription, GroupBotSubscriptionSet,
     GroupCanvasSaved, GroupGrantRevoked, GroupGrantSet, GroupMemberRef, GroupPrincipal, GroupRole,
-    GroupUpdated, MAX_GROUP_CANVAS_BYTES,
+    GroupUpdated, MAX_GROUP_CANVAS_BYTES, PlanUpdated,
 };
 use neha::seq::Seq;
 use neha::surface::{FileSummary, GroupCreate, GroupUpdate};
@@ -32,14 +32,77 @@ use neha_record_sql::store::ProjectedStore;
 use neha_space_api::responses::{
     ChatOpenResult, GroupArchiveResult, GroupBotSubscribeResult, GroupCreateResult,
     GroupDeleteResult, GroupGrantRevokeResult, GroupGrantSetResult, GroupLeaveResult,
-    GroupMemberResult, GroupUpdateResult,
+    GroupMemberResult, GroupUpdateResult, WorkPlanClearResult,
 };
 
 use super::{
-    ChatsEnv, FileReservation, FileUpload, Outcome, append, can_use_bot_or_not_found,
-    fill_run_summaries, json_error, read, read_json, recorded_outcome, replay_owned,
-    stop_end_events, store_error,
+    ChatsEnv, FileReservation, FileUpload, Outcome, append, append_request,
+    can_use_bot_or_not_found, fill_run_summaries, json_error, read, read_json, recorded_outcome,
+    replay_owned, stop_end_events, store_error,
 };
+
+/// Reads the compact work plan summaries of the named Threads in one query.
+async fn work_plan_summaries_for_threads(
+    store: &ProjectedStore,
+    thread_ids: &[Id],
+) -> Result<std::collections::HashMap<Id, neha_record::state::WorkPlanSummary>, ApiError> {
+    let mut thread_ids: Vec<Id> = thread_ids.to_vec();
+    thread_ids.sort_unstable();
+    thread_ids.dedup();
+    if thread_ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let snapshots = store
+        .reader()
+        .threads_by_ids(&thread_ids)
+        .await
+        .map_err(store_error)?;
+    Ok(snapshots
+        .into_iter()
+        .filter_map(|snapshot| {
+            snapshot
+                .thread
+                .work_plan_summary
+                .map(|summary| (snapshot.thread.id, summary))
+        })
+        .collect())
+}
+
+/// Fills every active Run summary of the listed Groups from one batched Thread
+/// read. A Run anchored at a Thread root carries no `thread_id`, so its work
+/// surface is the Run's anchor Message (`State::run_thread`).
+async fn decorate_group_work_plans(
+    store: &ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    groups: &mut [neha_record::state::GroupView],
+) -> Result<(), ApiError> {
+    let thread_for: std::collections::HashMap<Id, Id> = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        groups
+            .iter()
+            .flat_map(|group| group.active_runs.iter())
+            .filter_map(|run| {
+                let thread = run
+                    .thread_id
+                    .or_else(|| state.runs.get(&run.run).map(|view| state.run_thread(view)));
+                thread.map(|thread| (run.run, thread))
+            })
+            .collect()
+    };
+    let thread_ids: Vec<Id> = thread_for.values().copied().collect();
+    let summaries = work_plan_summaries_for_threads(store, &thread_ids).await?;
+    for group in groups {
+        for run in &mut group.active_runs {
+            if let Some(thread) = thread_for.get(&run.run)
+                && let Some(summary) = summaries.get(thread)
+            {
+                run.work_plan_summary = Some(summary.clone());
+                run.plan = summary.progress();
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Creates a Group and its initial membership in one transaction.
 pub(crate) async fn group_create(
@@ -1004,12 +1067,15 @@ pub(crate) async fn chat_open(
         status: ChatStatus::Idle,
         active_run: None,
         plan: None,
+        work_plan_summary: None,
+        work_plan: None,
         waiting: None,
         background: None,
         last_message_preview: None,
     };
     let result = serde_json::to_value(ChatOpenResult {
         chat: view,
+        work_plan: None,
         user: account.id,
         created: true,
     })
@@ -1066,9 +1132,11 @@ async fn open_chat_outcome(
     let Some(chat) = chat else {
         return Ok(None);
     };
+    let work_plan = chat.work_plan.clone();
 
     Ok(Some(Outcome::read(ChatOpenResult {
         chat,
+        work_plan,
         user: account.id,
         created: false,
     })?))
@@ -1319,6 +1387,7 @@ pub(crate) async fn chat_list(
                     status: chat.status,
                     active_run: chat.active_run,
                     plan: chat.plan,
+                    work_plan_summary: chat.work_plan_summary.clone(),
                     waiting: chat.waiting.clone(),
                     bot_name: bot.name.clone(),
                     bot_picture: bot.picture,
@@ -1406,6 +1475,20 @@ pub(crate) async fn conversation_list(
         }
         (conversations, preview_ids, active_run_ids)
     };
+    let mut groups: Vec<neha_record::state::GroupView> = conversations
+        .iter()
+        .filter_map(|conversation| match conversation {
+            ConversationView::Group(group) => Some(group.clone()),
+            _ => None,
+        })
+        .collect();
+    decorate_group_work_plans(context.core.store, context.core.state, &mut groups).await?;
+    let mut decorated = groups.into_iter();
+    for conversation in &mut conversations {
+        if let ConversationView::Group(group) = conversation {
+            *group = decorated.next().expect("one decorated Group");
+        }
+    }
     let mut previews = context
         .core
         .store
@@ -1489,6 +1572,7 @@ pub(crate) async fn group_list(
             })
             .collect::<Vec<_>>()
     };
+    decorate_group_work_plans(context.core.store, context.core.state, &mut groups).await?;
     let group_ids = groups.iter().map(|group| group.id).collect::<Vec<_>>();
     let active_run_ids = groups
         .iter()
@@ -1558,6 +1642,9 @@ pub(crate) async fn group_show(
     if archived.contains(&group) {
         view.has_archived_tasks = Some(true);
     }
+    let mut group_view = vec![view];
+    decorate_group_work_plans(context.core.store, context.core.state, &mut group_view).await?;
+    let mut view = group_view.pop().expect("one group");
     let active_run_ids = view
         .active_runs
         .iter()
@@ -2173,6 +2260,7 @@ pub(crate) async fn group_threads_list(
             return Err(ApiError::not_found("no such Group"));
         }
     }
+    let named_threads = threads.is_some();
     let threads = match threads {
         Some(ids) => {
             if ids.is_empty() {
@@ -2285,10 +2373,161 @@ pub(crate) async fn group_threads_list(
                     status: snapshot.status,
                     background: Some(background),
                     next_wake_at: next_wake_by_thread.get(&thread_id).copied(),
+                    work_plan: named_threads.then_some(snapshot.work_plan).flatten(),
                 }
             })
             .collect::<Vec<_>>();
         serde_json::to_value(threads).map_err(json_error)
+    })
+}
+
+/// Clears stale work progress on a 1:1 Chat or a plain Group/Board Thread.
+///
+/// A Task-bound Thread refuses because its progress follows the Task's own
+/// completion, cancellation, or archival; an active Run owns its progress and
+/// refuses too, and an archived Group, Board, or Thread refuses because its
+/// work is no longer live. The clear records a `PlanUpdated` event with no Run
+/// and an empty list, leaving Messages and history untouched; a surface with
+/// no plan is already clear and records nothing.
+pub(crate) async fn work_plan_clear(
+    context: &ChatsEnv<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    chat: Id,
+    thread: Option<Id>,
+) -> Result<Outcome, ApiError> {
+    let _group_lock = if thread.is_some() {
+        Some(context.core.locks.groups().lock_many(&[chat]).await)
+    } else {
+        None
+    };
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let chat_has_plan = {
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if let Some(thread) = thread {
+            if !state.is_threaded_container(chat) || !state.reads_container(chat, account.id) {
+                return Err(ApiError::not_found("no such Thread"));
+            }
+            if !state
+                .container_role(chat, account.id)
+                .is_some_and(|role| role.includes(GroupRole::Post))
+            {
+                return Err(ApiError::forbidden(
+                    "only a member who may post clears work progress",
+                ));
+            }
+            if state.container_archived(chat) {
+                let label = match state.container_kind(chat) {
+                    Some(neha_record::state::ContainerKind::Group) => "the Group is archived",
+                    _ => "the Board is archived",
+                };
+                return Err(ApiError::conflict(label));
+            }
+            if state.runs.values().any(|run| {
+                run.chat == chat
+                    && run.status.is_active()
+                    && run.thread_id.unwrap_or(run.message) == thread
+            }) {
+                return Err(ApiError::conflict(
+                    "the Bot working in this Thread owns its progress; wait for the Run to finish",
+                ));
+            }
+            true
+        } else {
+            let Some(view) = state.owned_chat(chat, account.id) else {
+                return Err(ApiError::not_found("no such Chat"));
+            };
+            if state
+                .runs
+                .values()
+                .any(|run| run.chat == chat && run.status.is_active())
+            {
+                return Err(ApiError::conflict(
+                    "the Bot working in this Chat owns its progress; wait for the Run to finish",
+                ));
+            }
+            view.work_plan.is_some()
+        }
+    };
+    let has_plan = if let Some(thread) = thread {
+        let snapshot = context
+            .core
+            .store
+            .reader()
+            .thread(Some(chat), thread)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::not_found("no such Thread"))?;
+        if snapshot.archived_at.is_some() {
+            return Err(ApiError::conflict("the Thread is archived"));
+        }
+        let bound = context
+            .core
+            .store
+            .reader()
+            .task_for_thread(chat, thread)
+            .await
+            .map_err(store_error)?;
+        if bound.is_some() {
+            return Err(ApiError::conflict(
+                "this Thread is bound to a Task; complete, cancel, or archive the Task instead",
+            ));
+        }
+        snapshot.work_plan.is_some()
+    } else {
+        chat_has_plan
+    };
+    let result = serde_json::to_value(WorkPlanClearResult {
+        chat,
+        thread,
+        cleared: true,
+    })
+    .map_err(json_error)?;
+    if !has_plan {
+        return Ok(Outcome {
+            committed: None,
+            result,
+            queued: Vec::new(),
+            events: Vec::new(),
+        });
+    }
+    let draft = EventDraft::new(
+        EventKind::PlanUpdated,
+        Author::User(account.id),
+        serde_json::to_value(PlanUpdated {
+            chat,
+            thread,
+            run: None,
+            step: None,
+            call: None,
+            entries: Vec::new(),
+        })
+        .map_err(json_error)?,
+    );
+    let appended = append_request(
+        context.core.store,
+        neha_record_sql::store::AppendRequest::new(command_id, fingerprint, vec![draft])
+            .with_actor(account.id)
+            .with_result(result.clone()),
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.core.store, command_id).await;
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
     })
 }
 

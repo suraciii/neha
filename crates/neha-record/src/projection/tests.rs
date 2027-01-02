@@ -71,6 +71,8 @@ fn sample_rows() -> Vec<(Box<dyn ProjectionRow>, Value)> {
             plan_json: None,
             waiting_json: Some("waiting_json-42".to_owned()),
             failed: 129,
+            work_plan_json: None,
+            work_plan_updated_at: None,
         }),
         sample(GroupRow {
             group_id: "group_id-44".to_owned(),
@@ -386,6 +388,9 @@ fn sample_rows() -> Vec<(Box<dyn ProjectionRow>, Value)> {
             last_activity_seq: 888,
             last_run_status: "last_run_status-297".to_owned(),
             archived_at: None,
+            plan_json: None,
+            plan_updated_at: None,
+            plan_updated_by: None,
         }),
         sample(FileRow {
             file_id: "file_id-298".to_owned(),

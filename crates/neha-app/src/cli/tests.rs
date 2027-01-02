@@ -4954,6 +4954,7 @@ fn cli_exposes_every_user_facing_command_call() {
             DeferredWakeCancel(_) => "UI status bar cancels a pending deferred self-wake in place; no CLI surface",
             SummonDismiss { .. } => "Attention request dismissal is a client row action in the app; no CLI surface",
             TaskStatusRefresh { .. } => "UI live Task Status Card batch refresh; no CLI surface",
+            WorkPlanClear { .. } => "stale work progress clear action on a Chat or plain Thread; no CLI subcommand",
         ],
     }
 

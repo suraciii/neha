@@ -132,6 +132,8 @@ fn state() -> (ReplayState, Id, Id, Id, Id) {
             waiting: None,
             background: None,
             last_message_preview: None,
+            work_plan: None,
+            work_plan_summary: None,
         },
     );
     for (id, author, text) in [
@@ -2765,6 +2767,7 @@ fn board_state() -> (ReplayState, Id, Id, Id, Id, Id) {
 
             archived_at: None,
             state_changed_at: None,
+            work_plan_summary: None,
         },
     );
     (state, owner, bot, board, run, root)
@@ -2846,6 +2849,7 @@ fn group_task_state() -> (ReplayState, Id, Id, Id, Id, Id, Id) {
 
             archived_at: None,
             state_changed_at: None,
+            work_plan_summary: None,
         },
     );
     (state, owner, bot, group, run, root, task)

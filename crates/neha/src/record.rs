@@ -63,12 +63,12 @@ mod data {
     };
     pub use run::{
         ActionFinished, ActionRefusalReason, ActionStarted, ActionStatus, ControlAnswer,
-        MAX_CONTROL_REQUEST_TEXT_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
-        MAX_RESUME_INSTRUCTION_BYTES, PlanEntry, PlanState, RecordedCall, RunAccess,
-        RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned, RunQueued, RunReply,
-        RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep, RunStopCause,
-        RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall,
-        SubagentAnswered,
+        MAX_CONTROL_REQUEST_TEXT_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_NOTE_CHARS,
+        MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, PlanEntry, PlanState, PlanUpdated,
+        RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned,
+        RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered,
+        RunStep, RunStopCause, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction,
+        ShellOutput, SkippedCall, SubagentAnswered,
     };
     pub use summon::{
         MAX_SUMMON_REASON_CHARS, MAX_SUMMON_TARGETS, SummonAdded, SummonDismissed, SummonKind,
@@ -96,20 +96,20 @@ pub use data::{
     GroupStateChanged, GroupUpdated, MAX_AUTOMATION_NAME_BYTES, MAX_AUTOMATION_PROMPT_BYTES,
     MAX_BOARD_CANVAS_BYTES, MAX_CONTROL_REQUEST_TEXT_BYTES, MAX_GROUP_CANVAS_BYTES,
     MAX_OUTGOING_DRAFT_BODY_BYTES, MAX_OUTGOING_DRAFT_LINK_BYTES, MAX_OUTGOING_DRAFT_SUBJECT_BYTES,
-    MAX_OUTGOING_DRAFT_TO_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
+    MAX_OUTGOING_DRAFT_TO_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_NOTE_CHARS, MAX_PLAN_TITLE_BYTES,
     MAX_RESUME_INSTRUCTION_BYTES, MAX_SUMMON_REASON_CHARS, MAX_SUMMON_TARGETS,
     MAX_TASK_REASON_CHARS, MAX_TASK_TITLE_CHARS, MIN_AUTOMATION_INTERVAL_SECONDS,
     OUTGOING_DRAFT_FIELDS, OutgoingDraft, OutgoingDraftBinding, OutgoingDraftKind,
     OutgoingDraftSpec, OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS, PinnedMcpUrlApproval,
-    PlanEntry, PlanState, QuestionAnswer, QuestionDecided, QuestionDecision, QuestionExpired,
-    QuestionField, QuestionFieldAnswer, QuestionFieldKind, QuestionInput, QuestionRequested,
-    RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned,
-    RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep,
-    RunStopCause, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput,
-    SkippedCall, SubagentAnswered, SummonAdded, SummonDismissed, SummonKind, TaskCreated,
-    TaskState, TaskStateChanged, TaskTransitionSource, TaskUpdated, ThreadArchiveSource,
-    ThreadArchived, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted,
-    VaultRequested, VaultSaved, VaultUpdated, VaultUsed, WebhookAuthMode,
+    PlanEntry, PlanState, PlanUpdated, QuestionAnswer, QuestionDecided, QuestionDecision,
+    QuestionExpired, QuestionField, QuestionFieldAnswer, QuestionFieldKind, QuestionInput,
+    QuestionRequested, RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished,
+    RunOrigin, RunPlanned, RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus,
+    RunSteered, RunStep, RunStopCause, RunWaitReason, RunWaiting, ScreenControl,
+    ScreenControlAction, ShellOutput, SkippedCall, SubagentAnswered, SummonAdded, SummonDismissed,
+    SummonKind, TaskCreated, TaskState, TaskStateChanged, TaskTransitionSource, TaskUpdated,
+    ThreadArchiveSource, ThreadArchived, VaultAnswered, VaultDeclined, VaultRemoved,
+    VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated, VaultUsed, WebhookAuthMode,
     apply_outgoing_draft_override, fallback_task_card_title, parse_automation_time,
     validate_summon_reason, validate_task_reason, validate_task_title,
 };
@@ -247,7 +247,9 @@ impl EventKind {
             // The install's report only states what the page shows, so a
             // reader that does not know it skips the report and keeps the
             // installation it already read.
-            Self::RunPlanned | Self::PluginReported => EventClass::Presentation,
+            Self::RunPlanned | Self::PlanUpdated | Self::PluginReported => {
+                EventClass::Presentation
+            }
             // A preconfigured sign-in client changes only how a person signs
             // in: a reader that does not know it offers dynamic registration
             // and reads on, and it grants no access by itself.
@@ -1116,6 +1118,12 @@ impl EventKind {
 
                 EventData::RunPlanned(data)
             }
+            Self::PlanUpdated => {
+                let data: PlanUpdated = decode(data)?;
+                data.validate()?;
+
+                EventData::PlanUpdated(data)
+            }
             Self::VaultRequested => {
                 let data: VaultRequested = decode(data)?;
                 data.validate()?;
@@ -1452,6 +1460,13 @@ impl EventKind {
                     return Err(EventDataError::Author);
                 }
             }
+            // A work progress write is the Bot's record operation acting for
+            // the User, while a clear is the User's own act.
+            Self::PlanUpdated => match author {
+                Author::Bot(_) if acting.is_some() => {}
+                Author::User(_) if acting.is_none() => {}
+                _ => return Err(EventDataError::Author),
+            },
             // A removal is authored by the User who removes the entry; the
             // Bot authors it, acting for that User, when it removes a note.
             Self::MemoryRemoved => match (author, acting) {
@@ -1672,6 +1687,14 @@ impl EventDraft {
                 let data: PageArchived = decode(&self.data)?;
                 if self.author != Author::User(data.archived_by) {
                     return Err(EventDataError::Author);
+                }
+            }
+            EventKind::PlanUpdated => {
+                let data: PlanUpdated = decode(&self.data)?;
+                match self.author {
+                    Author::Bot(_) if data.run.is_some() => {}
+                    Author::User(_) if data.run.is_none() => {}
+                    _ => return Err(EventDataError::Author),
                 }
             }
             _ => {}

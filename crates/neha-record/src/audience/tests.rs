@@ -334,6 +334,8 @@ fn fixture() -> Fixture {
         last_activity_seq: Seq::from_i64(1).unwrap(),
 
         archived_at: None,
+        work_plan: None,
+        work_plan_summary: None,
     };
     let mut cold = ColdSnapshot {
         pages: HashMap::from([(page, page_record)]),
@@ -700,6 +702,7 @@ fn reference_rule(kind: EventKind) -> Kind {
         EventKind::QuestionRequested | EventKind::QuestionDecided | EventKind::QuestionExpired => {
             Kind::QuestionReaders
         }
+        EventKind::PlanUpdated => Kind::ConversationReaders,
         EventKind::MemoryAdded | EventKind::MemoryAnswered | EventKind::RuleAdded => {
             Kind::BotRestricted
         }
@@ -762,7 +765,7 @@ fn reference_rule(kind: EventKind) -> Kind {
 
 #[test]
 fn every_event_kind_has_one_reference_rule() {
-    assert_eq!(EventKind::ALL.len(), 141);
+    assert_eq!(EventKind::ALL.len(), 142);
     for kind in EventKind::ALL {
         assert_eq!(of(*kind), reference_rule(*kind), "{kind:?}");
     }
@@ -1341,6 +1344,119 @@ fn a_question_decision_reads_its_conversation_not_the_run_acl() {
         json!({"question": Id::new(), "run": Id::new(), "chat": chat}),
     );
     assert!(visible_to(account, &decided, &view));
+}
+
+#[test]
+fn a_work_plan_update_reaches_every_conversation_reader() {
+    let mut fixture = fixture();
+    let context = AudienceContext::FullState(&fixture.state);
+    let mut group_update = event(
+        EventKind::PlanUpdated,
+        Author::Bot(fixture.bot),
+        json!({
+            "chat": fixture.group,
+            "thread": fixture.thread,
+            "run": fixture.group_run,
+            "step": 1,
+            "call": "call-1",
+            "entries": [{"title": "Ship", "state": "doing", "note": "testing"}],
+        }),
+    );
+    group_update.acting = Some(fixture.member);
+    for viewer in [fixture.member, fixture.admin, fixture.owner] {
+        assert!(
+            candidates(viewer, &candidate_accounts(&group_update, &context)),
+            "a Group member is a live candidate for work progress"
+        );
+        assert!(
+            full_projection(&fixture.state, viewer, group_update.clone()).is_some(),
+            "every Group reader receives work progress"
+        );
+    }
+    assert!(
+        !candidates(
+            fixture.stranger,
+            &candidate_accounts(&group_update, &context)
+        ),
+        "a non-member is not a live candidate"
+    );
+    assert!(
+        full_projection(&fixture.state, fixture.stranger, group_update).is_none(),
+        "a non-member never receives a Group's work progress"
+    );
+
+    // A standalone Board's progress reaches its readers, including a
+    // non-acting member, and stays hidden from a non-member.
+    {
+        let board = fixture
+            .state
+            .hot_mut()
+            .boards
+            .get_mut(&fixture.board)
+            .unwrap();
+        board.standalone = true;
+        board.owner = fixture.admin;
+        board.members.push(
+            serde_json::from_value(json!({
+                "member": {"kind": "user", "id": fixture.member}, "role": "post",
+            }))
+            .unwrap(),
+        );
+    }
+    let board_run = Id::new();
+    let mut board_run_view = fixture.state.hot().runs[&fixture.group_run].clone();
+    board_run_view.id = board_run;
+    board_run_view.chat = fixture.board;
+    fixture
+        .state
+        .hot_mut()
+        .runs
+        .insert(board_run, board_run_view);
+    let context = AudienceContext::FullState(&fixture.state);
+    let mut board_update = event(
+        EventKind::PlanUpdated,
+        Author::Bot(fixture.bot),
+        json!({
+            "chat": fixture.board,
+            "thread": Id::new(),
+            "run": board_run,
+            "step": 1,
+            "call": "call-1",
+            "entries": [{"title": "Ship", "state": "done"}],
+        }),
+    );
+    board_update.acting = Some(fixture.member);
+    for viewer in [fixture.member, fixture.admin] {
+        assert!(
+            candidates(viewer, &candidate_accounts(&board_update, &context)),
+            "a Board reader is a live candidate for work progress"
+        );
+        assert!(
+            full_projection(&fixture.state, viewer, board_update.clone()).is_some(),
+            "every Board reader receives work progress"
+        );
+    }
+    assert!(
+        !candidates(
+            fixture.stranger,
+            &candidate_accounts(&board_update, &context)
+        ),
+        "a non-reader is not a live candidate for Board progress"
+    );
+    assert!(
+        full_projection(&fixture.state, fixture.stranger, board_update).is_none(),
+        "a non-reader never receives Board progress"
+    );
+
+    // A 1:1 Chat's progress stays with its owner.
+    let chat_clear = event(
+        EventKind::PlanUpdated,
+        Author::User(fixture.owner),
+        json!({"chat": fixture.chat, "entries": []}),
+    );
+    assert!(full_projection(&fixture.state, fixture.owner, chat_clear.clone()).is_some());
+    assert!(full_projection(&fixture.state, fixture.member, chat_clear.clone()).is_none());
+    assert!(full_projection(&fixture.state, fixture.stranger, chat_clear).is_none());
 }
 
 #[test]

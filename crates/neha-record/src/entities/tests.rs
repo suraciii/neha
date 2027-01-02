@@ -1604,6 +1604,22 @@ fn historical_event_fixtures() -> Vec<(EventKind, &'static str, Value)> {
             }),
         ),
         (
+            EventKind::PlanUpdated,
+            "neha.work_plan.updated",
+            json!({
+                "chat": CHAT,
+                "thread": ROOT_MESSAGE,
+                "run": RUN,
+                "step": 1,
+                "call": "call-1-0",
+                "entries": [{
+                    "title": "Ship the fix",
+                    "state": "doing",
+                    "note": "gates green",
+                }],
+            }),
+        ),
+        (
             EventKind::VaultRequested,
             "neha.vault.requested",
             json!({
@@ -1945,7 +1961,7 @@ fn every_event_kind_decodes_its_historical_payload_fixture() {
     );
     assert_eq!(
         EventKind::ALL.len(),
-        141,
+        142,
         "update the historical payload fixture table when EventKind changes"
     );
     assert_eq!(

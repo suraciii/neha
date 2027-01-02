@@ -7,113 +7,117 @@ manipulation, live charts, or spatial diagrams beat prose.
 
 - **Plain Markdown** — explanations, short tables, fenced code.
 - **`present_card`** — static summaries, KPIs, badges, meters.
-- **`present_widget`** — explainers, calculators, sliders, charts, SVG
-  diagrams/timelines/flowcharts, math, comparisons.
-- **Standalone Page** — long-lived documents to keep and share (one-click
-  promote from any widget).
+- **Fenced `vega-lite`** — static statistical charts.
+- **Fenced `mermaid`** — static flows and architecture diagrams.
+- **`present_widget`** — interactive calculators, sliders, filters,
+  simulations, live charts, custom SVG.
+- **Standalone Page** — long-lived documents to keep and share.
 
-Usually emit one widget per reply. Write a short, accurate `description`
-(1-2 sentences): text-only channels, CLI, search, and later turns read it
-instead of HTML.
+Emit one widget per reply; write a 1-2 sentence `description` for text-only
+channels, CLI, search, and later turns.
 
 ## Offline zero-network sandbox
 
 Every widget runs in an opaque zero-network iframe (`connect-src 'none'`).
 
-- **Never** load external scripts, CDNs, Google Fonts, or remote images
-  (`<script src="https://...">`, `<link href="https://...">`, `@import url(...)`).
-- Declare only bundled offline `libs` you use: `"chart.js"` (`window.Chart`),
+- **Never** load external scripts, CDNs, fonts, images, CSS (`<script src>`,
+  `<link href>`, `<img src>`, `@import`, CSS `url(http...)`); use a `data:` URI
+  or inline SVG. Preflight rejects unclosed `<style>`/`<script>`, duplicate id,
+  SVG `NaN`/`Infinity`, external images/CSS `url()`.
+- Declare only bundled `libs`: `"chart.js"` (`window.Chart`),
   `"katex"` (`window.katex`, CSS auto-injected), `"d3"` (`window.d3`).
-- Keep payloads compact (<= 128 KiB, one focused visual). For large docs, write
-  HTML in parts via `write_file(append: true)` and `neha page save`. Fragments
-  are wrapped automatically.
+- Keep payloads <= 128 KiB (one focused visual); for large docs, write HTML in
+  parts with `write_file(append: true)` and `neha page save`.
 
 ## Visual craft (`theme: "app"`)
 
-With `theme: "app"` (default), `neha-widget-base.css` matches the User's
-light/dark theme and Neha's paper-and-ink aesthetic. Use `theme: "isolated"`
-only for a custom palette.
+With `theme: "app"` (default), `neha-widget-base.css` matches Neha's light/dark
+paper-and-ink theme. `theme: "isolated"` injects no base CSS or tokens: declare
+`color-scheme: light dark` and handle dark colors yourself with
+`@media (prefers-color-scheme: dark)` (or `window.neha.onThemeChange`).
 
 ### 1. Diagram-first, prose as annotation
 
-- **Concepts, concurrency, architectures, state machines, and flows use an
-  inline `<svg class="diagram" viewBox="...">`** with lanes/nodes,
-  `<defs><marker>` arrows, and interactive highlights.
+- **Interactive concepts, concurrency, architectures, state machines, and flows
+  use an inline `<svg class="diagram" viewBox="...">`** with lanes/nodes,
+  `<defs><marker>` arrows, and highlights.
 - **Never fake a diagram with text boxes and Unicode arrows (`↓`, `→`).**
-- Keep copy brief: one takeaway per callout or caption.
+  Keep copy brief: one takeaway per callout/caption.
 
 ### 2. Pick the right visual form
 
-- **Concepts / flows / architecture / state / memory** → inline `<svg>`
-- **Statistical series / curves / distributions** → `libs: ["chart.js"]`
-  (restyle axes/grid on `window.neha.onThemeChange`)
-- **Force graphs / trees / geometry** → `libs: ["d3"]` or `<canvas>`
-- **Math equations** → `libs: ["katex"]`
-- **Ranked bars / step flows** → `.bench` / `.timeline`
+- **Static statistical charts** (bars/lines/distributions) → fenced
+  `vega-lite` with inline `data.values` only; no external data/images.
+- **Static flows, architecture, sequence, state, class, ER** → fenced
+  `mermaid`.
+- **Interactive calculators, sliders, filters, simulations, live charts** →
+  `present_widget` (`libs: ["chart.js"]` for live series; restyle axes/grid on
+  `window.neha.onThemeChange`).
+- **Custom/interactive SVG** → inline `<svg>`; **force graphs/trees/geometry**
+  → `libs: ["d3"]` or `<canvas>`; **math** → `libs: ["katex"]`.
+- **Ranked bars / step flows** → `.bench` / `.timeline`.
 
 ### 3. Paper-and-ink surfaces, tints, and primitives
 
-Neutral paper structure + soft 5–10% semantic tints, not stark wireframes:
+Neutral paper structure + soft 5–10% semantic tints, not wireframes:
 
 - **Surfaces & ink**: `var(--ground)`, `var(--surface)` (`.panel` default),
   `var(--raised)`, `var(--sunk)`, `var(--ink)`, `var(--ink-2)`, `var(--ink-3)`,
   `var(--line)`, `var(--shadow-sm)`
-- **Adaptive tints** (light & dark WCAG AA):
-  `--tint-{blue,teal,green,amber,rose,purple}-{bg,line,ink}`. Use 2–3 hues
-  (blue/teal for sides; amber/rose for warnings; green for valid). Fill
-  nodes/callouts with `*-bg` + `*-line`, not harsh outlines.
+- **Adaptive tints** (light/dark WCAG AA):
+  `--tint-{blue,teal,green,amber,rose,purple}-{bg,line,ink}`; use 2–3 hues
+  (blue/teal sides, amber/rose warnings, green valid) with `*-bg`/`*-line`
+  fills, not outlines.
 - **Chart palette**: `var(--chart-1)` through `var(--chart-8)`
 - **Built-in components**:
-  - `.seg` — segmented control; active: `aria-pressed="true"` or `.is-active`
-  - `.callout` + `--info` / `--success` / `--warning` / `--danger` — takeaway strip
-  - `.badge` + `--blue` / `--teal` / `--green` / `--amber` / `--rose` /
-    `--purple` — compact pills
+  - `.seg` — segmented control (`aria-pressed="true"` or `.is-active`)
+  - `.callout` + `--info`/`--success`/`--warning`/`--danger` — takeaway
+  - `.badge` + `--blue`/`--teal`/`--green`/`--amber`/`--rose`/`--purple` — pills
   - `.panel` (+ `.panel--raised`), `.row`, `.grid`, `.kpi-label`, `.kpi-value`,
     `.tabular`, `.bench` (`.bench-row`/`.bench-track`/`.bench-fill`),
     `.timeline` (`.timeline-item`)
+  - `.table-wrap` — horizontal scroll for wide tables (4+ column tables scroll
+    automatically).
   - Inline `<code>` renders as a subtle chip.
 
 ### 4. Controls, layout, and CJK typography
 
 - **Do not duplicate the card header, border, or title** — Neha renders them
-  plus Expand, Save as Page, and Export.
-- Keep controls to **one compact top bar**: `.seg` for the primary switch and
-  chips/sliders beside it. Never stack two rows of boxy `<button>` toggles.
-- For Chinese/CJK, keep labels concise, letter-spacing closed, identifiers in
-  `<code>`, and `.tabular` for numbers.
-- Design for ~680px desktop and reflow to 320px without horizontal scroll
-  (`viewBox` on SVGs, wrapping `.row`/`.grid`).
+  plus Expand, Save as Page, Export.
+- One compact top bar: `.seg` for the primary switch, chips/sliders beside it;
+  never stack rows of boxy `<button>` toggles.
+- Chinese/CJK: concise labels, closed letter-spacing, `<code>` identifiers,
+  `.tabular` numbers.
+- Design for ~680px and reflow to 320px without horizontal scroll (`viewBox`,
+  wrapping `.row`/`.grid`, `.table-wrap`).
 
 ### 5. Pre-flight anti-slop check
 
-- No duplicated title, card border, or fake toolbar.
-- No text-box + Unicode arrow wireframe where an `<svg>` belongs.
-- No harsh hollow colored outlines; use `.callout--*` or `--tint-*`.
-- No rows of plain `<button>` toggles; use `.seg`.
-- No hardcoded `#000`/`#fff` fills or strokes that break in dark theme.
-- No external asset URLs; clickable `<a href="https://...">` links are allowed.
+- No duplicated title/card border/fake toolbar; no `<button>` toggle rows (use
+  `.seg`); no Unicode-arrow wireframes (use `<svg>`).
+- No harsh hollow outlines (`.callout--*`/`--tint-*`); no hardcoded `#000`/`#fff`
+  breaking dark theme; no external asset URLs (clickable `<a href="https://...">`
+  links fine).
 
 ## Links
 
 - **Internal entities**: `<a href="neha:<kind>/<id>">Label</a>` for
-  `thread/task/group/board/page/file/bot`. Use real IDs from tool results; never
-  invent an ID. Clicks open the entity after its access check; unavailable
-  targets show a quiet notice.
+  `thread/task/group/board/page/file/bot`; use real IDs, never invent one.
+  Access-checked on click; unavailable targets show a quiet notice.
 - **External pages**: `<a href="https://..." target="_blank" rel="noopener noreferrer">Label</a>`
-  or `window.neha.openLink(url)`. The User confirms the full URL before opening.
-- **In-page anchors**: `<a href="#section">` scrolls inside the widget.
-- Public share Pages strip internal `neha:` targets to text; external links
-  still open.
+  or `window.neha.openLink(url)`; the User confirms the full URL before opening.
+- **In-page anchors**: `<a href="#section">` scrolls inside the widget. Public
+  share Pages strip internal `neha:` targets to text; external links still open.
 
 ## Host bridge (`window.neha`)
 
 - `window.neha.theme` / `window.neha.onThemeChange(cb)` — current `"light"`/
-  `"dark"` theme and live subscription.
+  `"dark"` theme + live subscription.
 - `window.neha.resize(heightPx)` — optional height hint (auto-measured by
-  `ResizeObserver`, clamped 120–640px inline, capped to viewport height).
-- `window.neha.proposeMessage(text)` — propose a follow-up message behind an
-  explicit plaintext confirmation bar.
+  `ResizeObserver`, clamped 120–640px inline).
+- `window.neha.proposeMessage(text)` — inline chat cards only (no-op in
+  standalone Pages); proposes a follow-up behind plaintext confirmation.
 - `window.neha.copy(text)` — copy text to clipboard.
-- `window.neha.download(filename, content, mimeType)` — save `.csv`/`.json`/
-  `.txt`/`.md` data.
+- `window.neha.download(filename, content)` — save `.csv`/`.json`/`.txt`/`.md`;
+  MIME from the extension.
 - `window.neha.openLink(url)` — open a safe `https://` URL or `neha:` entity.

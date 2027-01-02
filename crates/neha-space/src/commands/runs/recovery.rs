@@ -1042,7 +1042,14 @@ pub(crate) async fn prepare_resume(
             &input.snapshot,
         ))
         .await;
+        let current_progress = Box::pin(neha_bot::run::load_current_progress(
+            store.backend(),
+            state,
+            &input.snapshot,
+        ))
+        .await;
         neha_bot::run::append_task_context(&mut input.history, task_context.as_deref());
+        neha_bot::run::append_current_progress(&mut input.history, current_progress.as_deref());
         let referenced_threads = Box::pin(neha_bot::run::load_referenced_threads_note(
             store.backend(),
             state,
@@ -1220,6 +1227,8 @@ mod tests {
             waiting: None,
             background: None,
             last_message_preview: None,
+            work_plan: None,
+            work_plan_summary: None,
         };
         bot.chat = chat.id;
         let mut run = crate::commands::fixtures::run_view(None);

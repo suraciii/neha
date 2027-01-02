@@ -185,6 +185,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "group_leave",
   "group_archive",
   "thread_archive",
+  "work_plan_clear",
   "group_delete",
   "task_create",
   "task_promote",

@@ -492,6 +492,10 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("thread_archive").expect("the map answers thread_archive");
                 "thread_archive"
             }
+            CommandCall::WorkPlanClear { .. } => {
+                result_type("work_plan_clear").expect("the map answers work_plan_clear");
+                "work_plan_clear"
+            }
             CommandCall::GroupDelete { .. } => {
                 result_type("group_delete").expect("the map answers group_delete");
                 "group_delete"
@@ -1514,7 +1518,7 @@ fn a_vault_submit_answer_keeps_the_recorded_persistence() {
 fn result_map_pins_the_command_variant_count() {
     assert_eq!(
         commands().len(),
-        242,
+        243,
         "the result map and the CommandCall variants disagree; update this pin with the next variant"
     );
 }

@@ -131,8 +131,9 @@ impl RunRecorder<'_, '_> {
             .collect()
     }
 
-    /// Returns the answer the record keeps for one plan call, when it wrote
-    /// one. A replay returns it instead of writing the plan again.
+    /// Returns the answer the record keeps for one plan call, when it has one.
+    /// A replay returns it instead of writing the plan again; a refused call
+    /// keeps its refusal as a memory answer and wrote no plan.
     pub fn recorded_plan(&self, step: u32, call: &LoopCall) -> Result<Option<String>, LoopError> {
         let state = self
             .log
@@ -142,7 +143,12 @@ impl RunRecorder<'_, '_> {
 
         Ok(state
             .plan_write(self.log.run, step, &call.call)
-            .map(neha_loop::tools::plan_output))
+            .map(neha_loop::tools::plan_output)
+            .or_else(|| {
+                state
+                    .memory_answer(self.log.run, step, &call.call)
+                    .map(str::to_owned)
+            }))
     }
 
     /// Returns the answer the record keeps for one Vault call, when it has

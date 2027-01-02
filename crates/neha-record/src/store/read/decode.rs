@@ -25,7 +25,7 @@ use crate::projection::{
 };
 use crate::state::{
     ActionView, AutomationFireView, CompactionView, FileView, MemoryView, MessageView, RunView,
-    StepView, TaskView, ThreadView, VaultRequestView,
+    StepView, TaskView, ThreadView, VaultRequestView, WorkPlan, WorkPlanSummary,
 };
 use crate::store::{StoreError, StoredRunMetadata, thinking_level_from_text};
 
@@ -314,8 +314,15 @@ impl MessageRow {
 impl ThreadRow {
     pub fn into_snapshot(self) -> Result<ThreadSnapshot, StoreError> {
         let status = scalar(self.last_run_status)?;
+        let work_plan = decode_work_plan(
+            self.plan_json.as_deref(),
+            self.plan_updated_at,
+            self.plan_updated_by.as_deref(),
+        )?;
+        let work_plan_summary = work_plan.as_ref().map(WorkPlanSummary::from);
         Ok(ThreadSnapshot {
             status,
+            work_plan: work_plan.clone(),
             thread: ThreadView {
                 id: id(self.thread_id)?,
                 chat: id(self.group_id)?,
@@ -331,9 +338,47 @@ impl ThreadRow {
                 last_activity: timestamp(self.last_activity)?,
                 last_activity_seq: seq(self.last_activity_seq)?,
                 archived_at: optional_timestamp(self.archived_at)?,
+                work_plan_summary,
+                work_plan,
             },
         })
     }
+}
+
+/// Decodes one work surface's persisted progress columns.
+///
+/// A surface with no stored list has no work plan. A stored list is the whole
+/// entry array and carries the time it was written; a blank list clears it.
+pub fn decode_work_plan(
+    plan_json: Option<&str>,
+    updated_at: Option<i64>,
+    updated_by: Option<&str>,
+) -> Result<Option<WorkPlan>, StoreError> {
+    let Some(plan_json) = plan_json else {
+        return Ok(None);
+    };
+    let entries: Vec<neha::record::PlanEntry> =
+        serde_json::from_str(plan_json).map_err(|error| corrupt(format!("plan_json: {error}")))?;
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let updated_at = updated_at
+        .ok_or_else(|| corrupt("a stored work plan is missing its update time"))
+        .and_then(|at| {
+            Timestamp::from_microseconds(at)
+                .ok_or_else(|| corrupt("a work plan update time is out of range"))
+        })?;
+    let updated_by = updated_by
+        .map(|text| {
+            text.parse::<Id>()
+                .map_err(|_| corrupt("plan_updated_by is not a UUID"))
+        })
+        .transpose()?;
+    Ok(Some(WorkPlan {
+        entries,
+        updated_at,
+        updated_by,
+    }))
 }
 
 impl FileRow {
@@ -387,6 +432,7 @@ impl TaskRow {
                 Some(value) => Some(timestamp(value)?),
                 None => Some(history_at.unwrap_or(timestamp(self.created)?)),
             },
+            work_plan_summary: None,
             state: scalar(self.state)?,
             active_run: optional_id(self.active_run_id)?,
             claimed_by: optional_id(self.claimed_by_id)?,

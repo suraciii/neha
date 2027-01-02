@@ -5,7 +5,7 @@
 //! the database and is upgraded in place.
 //!
 //! The fresh baseline is the schema 69 layout folded into one canonical DDL
-//! list. The additive schema 70 through 86 rollout objects upgrade an existing
+//! list. The additive schema 70 through 87 rollout objects upgrade an existing
 //! database; anything older than the oldest supported baseline (schema 69) is
 //! refused instead of half-upgraded.
 
@@ -26,8 +26,9 @@ pub use neha::schema::{
     MCP_USER_OAUTH_CLIENTS_SCHEMA_VERSION, MEMORY_TOMBSTONES_SCHEMA_VERSION,
     P2P_PEERS_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION, SCHEMA_VERSION,
     SPACE_LIMITS_SCHEMA_VERSION, SchemaError, TASK_STATUS_HONESTY_SCHEMA_VERSION,
-    THREAD_ARCHIVE_SCHEMA_VERSION, WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION,
-    build_schema_version, parse_schema_build_label, schema_build_label,
+    THREAD_ARCHIVE_SCHEMA_VERSION, WORK_PLAN_SCHEMA_VERSION,
+    WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION, build_schema_version, parse_schema_build_label,
+    schema_build_label,
 };
 
 pub use neha_sql::db::schema_database;
@@ -484,7 +485,25 @@ pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
             "state_changed_at",
         ],
     ),
-    ("threads", &["archived_at"]),
+    (
+        "threads",
+        &[
+            "archived_at",
+            "plan_json",
+            "plan_updated_at",
+            "plan_updated_by",
+        ],
+    ),
+    (
+        "chats",
+        &[
+            "plan_json",
+            "waiting_json",
+            "failed",
+            "work_plan_json",
+            "work_plan_updated_at",
+        ],
+    ),
     ("groups", &["archived"]),
     ("mcps", &["user_oauth_clients_json"]),
     (
@@ -1297,6 +1316,22 @@ pub const VERSION_EIGHTY_FIVE_STATEMENTS: &[&str] = &[];
 pub const VERSION_EIGHTY_SIX_STATEMENTS: &[&str] =
     &["ALTER TABLE mcps ADD COLUMN user_oauth_clients_json TEXT"];
 
+/// Version 87 adds the work progress columns on `threads` and `chats`.
+///
+/// `threads.plan_json`, `threads.plan_updated_at`, and
+/// `threads.plan_updated_by` hold one Group or Board Thread's work progress;
+/// `chats.work_plan_json` and `chats.work_plan_updated_at` hold a 1:1 Chat's
+/// work progress. The legacy `chats.plan_json` column stays for N-1 readers
+/// and still carries the derived `PlanProgress`. The columns are additive and
+/// nullable, so a schema 86 reader keeps its explicit column lists during a
+/// mixed-version rollout.
+pub const VERSION_EIGHTY_SEVEN_STATEMENTS: &[&str] = &[
+    "ALTER TABLE threads ADD COLUMN plan_json TEXT",
+    "ALTER TABLE threads ADD COLUMN plan_updated_at BIGINT",
+    "ALTER TABLE threads ADD COLUMN plan_updated_by TEXT",
+    "ALTER TABLE chats ADD COLUMN work_plan_json TEXT",
+    "ALTER TABLE chats ADD COLUMN work_plan_updated_at BIGINT",
+];
 /// Backfills one Space's schema 84 `tasks.state_changed_at` from each bound
 /// Thread's last activity (or the Task's creation time when no Thread row
 /// exists), leaving already-populated timestamps untouched.
@@ -1767,6 +1802,7 @@ const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) a
     VERSION_EIGHTY_FOUR_STATEMENTS,
     VERSION_EIGHTY_FIVE_STATEMENTS,
     VERSION_EIGHTY_SIX_STATEMENTS,
+    VERSION_EIGHTY_SEVEN_STATEMENTS,
 ];
 
 async fn read_version_and_gate(

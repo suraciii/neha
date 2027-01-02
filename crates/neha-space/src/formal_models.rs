@@ -1899,6 +1899,7 @@ impl BoardHarness {
 
             archived_at: None,
             state_changed_at: None,
+            work_plan_summary: None,
         };
         let chain = state.task_chain(&task);
         assert!(

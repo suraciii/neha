@@ -22,9 +22,10 @@ mod queries;
 pub use crate::state::wakeup::{PendingWaitExpiry, WakeupHydration, WakeupQuietRun};
 pub use decode::{
     ActionImageRow, AutomationHistoryRow, PageVersionReadRow, QuestionReadRow, RunIdentityRow,
-    RunReadRow, SubagentReadRow, automation_baseline_runs, boolean, bytes, corrupt, count, id,
-    json, optional_id, optional_seq, optional_timestamp, page_summary, projected_usage, read_limit,
-    scalar, search_like_pattern, seq, sorted_unique_ids, sqlite_fts_query, timestamp, total,
+    RunReadRow, SubagentReadRow, automation_baseline_runs, boolean, bytes, corrupt, count,
+    decode_work_plan, id, json, optional_id, optional_seq, optional_timestamp, page_summary,
+    projected_usage, read_limit, scalar, search_like_pattern, seq, sorted_unique_ids,
+    sqlite_fts_query, timestamp, total,
 };
 pub use history::{
     AutomationBaselineRequest, AutomationOccurrence, BotReplyQuery, HandoffBudgetRequest,

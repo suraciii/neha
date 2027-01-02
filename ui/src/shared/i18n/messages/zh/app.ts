@@ -2728,6 +2728,8 @@ const app: Record<AppKey, string> = {
   "plugins.add.nothingToEnable":
     "已安装，但没有可启用的技能或 MCP 服务器。请查看详情了解被跳过的项目。",
   "plugins.add.undo": "撤销",
+  "plugins.added.connect": "去连接",
+  "plugins.added.connectNamed": "去连接 {name}",
   "plugins.added.empty": "还没有安装插件。",
   "plugins.added.filter.all": "全部 Bot",
   "plugins.added.filter.none": "未启用",
@@ -2747,10 +2749,12 @@ const app: Record<AppKey, string> = {
   "plugins.cleanup.incomplete": "部分文件未能清理：{detail}",
   "plugins.connection.authHint": "登录或使用令牌连接后即可使用这个服务器。",
   "plugins.connection.authRequired": "待登录",
+  "plugins.connection.checking": "正在检查登录方式…",
   "plugins.connection.clearLegacySpace": "清除旧共享凭证",
   "plugins.connection.clearLegacySpaceHint":
     "清除后无法恢复，将永久删除凭证库中已停用的旧版 Space 共享凭证，不影响任何成员的个人连接。",
   "plugins.connection.clearLegacySpaceNamed": "清除 {name} 的旧共享凭证",
+  "plugins.connection.configureOAuth": "配置 OAuth 应用",
   "plugins.connection.connected": "已连接",
   "plugins.connection.disconnect": "断开连接",
   "plugins.connection.disconnectHint":
@@ -2776,10 +2780,13 @@ const app: Record<AppKey, string> = {
     "移除你的个人 OAuth 应用与个人令牌？登录将回退到 Space 或部署应用。",
   "plugins.connection.oauth.clearPersonalNamed": "移除 {name} 的个人 OAuth 应用",
   "plugins.connection.oauth.clientId": "客户端 ID",
-  "plugins.connection.oauth.clientRequired":
-    "浏览器登录需要在这里配置 OAuth 客户端，也可以直接点击「使用访问令牌」粘贴个人访问令牌连接。",
+  "plugins.connection.oauth.clientRequired": "浏览器登录需要在这里配置 OAuth 客户端。",
+  "plugins.connection.oauth.clientRequiredToken":
+    "浏览器登录需要在这里配置 OAuth 客户端，也可以使用上方的访问令牌输入框连接。",
   "plugins.connection.oauth.clientSecret": "客户端密钥",
   "plugins.connection.oauth.clientSecretHint": "保存在凭证库中。留空表示公开客户端。",
+  "plugins.connection.oauth.configureRequired":
+    "浏览器登录需要先配置 OAuth 应用。请配置 OAuth 客户端后继续。",
   "plugins.connection.oauth.copied": "已复制重定向地址",
   "plugins.connection.oauth.copy": "复制重定向地址",
   "plugins.connection.oauth.copyFailed": "无法复制重定向地址，请选中后手动复制。",
@@ -2792,6 +2799,8 @@ const app: Record<AppKey, string> = {
   "plugins.connection.oauth.githubGuideLink": "打开 GitHub 开发者设置",
   "plugins.connection.oauth.githubGuideScopes":
     "推荐授权范围：{scopes}；如需刷新令牌，再加上 {offlineAccess}。",
+  "plugins.connection.oauth.gmailRequired":
+    "需要配置 Google OAuth 应用后才能通过浏览器登录（可联系管理员，或在 OAuth 应用设置中配置个人应用）。",
   "plugins.connection.oauth.infoFailed": "无法读取这个服务器的 OAuth 设置。",
   "plugins.connection.oauth.loading": "正在读取 OAuth 设置…",
   "plugins.connection.oauth.method.basic": "客户端密钥（基本认证）",
@@ -2825,6 +2834,7 @@ const app: Record<AppKey, string> = {
   "plugins.connection.oauth.source.user": "你",
   "plugins.connection.oauth.title": "OAuth 客户端设置",
   "plugins.connection.oauth.titleNamed": "{name} 的 OAuth 客户端设置",
+  "plugins.connection.reopen": "重新打开授权页",
   "plugins.connection.scope": "连接使用范围",
   "plugins.connection.scope.space": "Space 全体成员",
   "plugins.connection.scope.user": "仅自己",
@@ -2836,6 +2846,7 @@ const app: Record<AppKey, string> = {
   "plugins.connection.tokenPreferredHint":
     "此服务器需要先配置 OAuth 应用才能通过浏览器登录。建议使用访问令牌连接，或在 OAuth 客户端设置中配置。",
   "plugins.connection.useToken": "使用访问令牌",
+  "plugins.connection.waiting": "等待浏览器完成登录…",
   "plugins.customMcp.removeHint":
     "移除 {name}？使用它的 Bot 将失去访问权限，已保存的凭证也会清除。",
   "plugins.customMcp.removeNamed": "移除 {name}",
@@ -2933,10 +2944,8 @@ const app: Record<AppKey, string> = {
   "plugins.tab.discover": "发现",
   "plugins.technical": "技术详情",
   "plugins.title": "插件",
-  "plugins.tools.authRequired": "登录后可查看此服务器的工具",
   "plugins.tools.collapse": "收起工具",
   "plugins.tools.connect": "连接后可查看工具",
-  "plugins.tools.connectionFailed": "服务器连接失败。请重试",
   "plugins.tools.count.many": "{count} 个工具",
   "plugins.tools.count.one": "1 个工具",
   "plugins.tools.count.truncated": "{count}+ 个工具",
@@ -2947,11 +2956,8 @@ const app: Record<AppKey, string> = {
   "plugins.tools.loading": "正在加载工具…",
   "plugins.tools.more": "展开",
   "plugins.tools.retryNamed": "重试 {name}",
-  "plugins.tools.signInNamed": "登录 {name}",
   "plugins.tools.title": "工具",
-  "plugins.tools.tokenPreferred": "请在上方的连接设置中使用访问令牌连接。",
   "plugins.tools.truncated": "工具列表已省略部分内容",
-  "plugins.tools.unreachable": "无法访问此服务器。请检查地址后重试",
   "plugins.returnToChat.action": "返回与 {bot} 的对话",
   "plugins.tryWithBot.action": "去和 {bot} 试试",
   "plugins.tryWithBot.prompt": "试试使用「{name}」，展示一下你能用它帮我做什么。",

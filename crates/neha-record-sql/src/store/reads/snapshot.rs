@@ -481,6 +481,7 @@ pub async fn read_projection_snapshot_with_batch(
                     tasks.truncate(limit);
                 }
             }
+            fill_task_work_plan_summaries(exec, &mut tasks).await?;
             Ok(ReadResponse::Tasks(tasks))
         }
         ReadRequest::OutcomeTasks {
@@ -533,6 +534,7 @@ pub async fn read_projection_snapshot_with_batch(
                 tasks.dedup_by_key(|task| task.task);
                 tasks.truncate(limit);
             }
+            fill_task_work_plan_summaries(exec, &mut tasks).await?;
             Ok(ReadResponse::Tasks(tasks))
         }
         ReadRequest::Task { task } => {
@@ -544,10 +546,13 @@ pub async fn read_projection_snapshot_with_batch(
                 .push("task_id = ")
                 .bind(task);
             let row = exec.fetch_optional(q).await?;
-            let view = row
+            let mut view = row
                 .as_ref()
                 .map(|row| TaskRow::from_db_row(row)?.into_view_with_history())
                 .transpose()?;
+            if let Some(view) = view.as_mut() {
+                fill_task_work_plan_summaries(exec, std::slice::from_mut(view)).await?;
+            }
             Ok(ReadResponse::Task(Box::new(view)))
         }
         ReadRequest::Message { message } => {
@@ -1387,12 +1392,15 @@ pub async fn read_projection_snapshot_with_batch(
                 .push(" AND thread_id = ")
                 .bind(thread)
                 .push(" LIMIT 1");
-            let view = exec
+            let mut view = exec
                 .fetch_optional(q)
                 .await?
                 .as_ref()
                 .map(|row| TaskRow::from_db_row(row)?.into_view())
                 .transpose()?;
+            if let Some(view) = view.as_mut() {
+                fill_task_work_plan_summaries(exec, std::slice::from_mut(view)).await?;
+            }
             Ok(ReadResponse::Task(Box::new(view)))
         }
         ReadRequest::TaskForActiveRun { run } => {
@@ -1406,12 +1414,15 @@ pub async fn read_projection_snapshot_with_batch(
                 .push("active_run_id = ")
                 .bind(run)
                 .push(" LIMIT 1");
-            let view = exec
+            let mut view = exec
                 .fetch_optional(q)
                 .await?
                 .as_ref()
                 .map(|row| TaskRow::from_db_row(row)?.into_view())
                 .transpose()?;
+            if let Some(view) = view.as_mut() {
+                fill_task_work_plan_summaries(exec, std::slice::from_mut(view)).await?;
+            }
             Ok(ReadResponse::Task(Box::new(view)))
         }
         ReadRequest::TasksByIds { ids } => {
@@ -1431,6 +1442,7 @@ pub async fn read_projection_snapshot_with_batch(
                     tasks.push(TaskRow::from_db_row(&row)?.into_view()?);
                 }
             }
+            fill_task_work_plan_summaries(exec, &mut tasks).await?;
             Ok(ReadResponse::Tasks(tasks))
         }
         ReadRequest::TasksForActiveRuns { runs } => {
@@ -1449,6 +1461,7 @@ pub async fn read_projection_snapshot_with_batch(
                     tasks.push(TaskRow::from_db_row(&row)?.into_view()?);
                 }
             }
+            fill_task_work_plan_summaries(exec, &mut tasks).await?;
             Ok(ReadResponse::Tasks(tasks))
         }
         ReadRequest::TasksForThreads { pairs } => {
@@ -1475,6 +1488,7 @@ pub async fn read_projection_snapshot_with_batch(
                     tasks.push(TaskRow::from_db_row(&row)?.into_view()?);
                 }
             }
+            fill_task_work_plan_summaries(exec, &mut tasks).await?;
             Ok(ReadResponse::Tasks(tasks))
         }
         ReadRequest::BoundTasks { group, claimed_by } => {
@@ -1493,12 +1507,13 @@ pub async fn read_projection_snapshot_with_batch(
                 q.push(" AND claimed_by_id = ").bind(claimed_by);
             }
             q.push(" ORDER BY task_id ASC");
-            let tasks = exec
+            let mut tasks = exec
                 .fetch_all(q)
                 .await?
                 .iter()
                 .map(|row| TaskRow::from_db_row(row)?.into_view())
                 .collect::<Result<Vec<_>, _>>()?;
+            fill_task_work_plan_summaries(exec, &mut tasks).await?;
             Ok(ReadResponse::Tasks(tasks))
         }
         ReadRequest::TasksByAssignee { bot } => {
@@ -2906,4 +2921,42 @@ async fn read_user_removed_memories(
         .iter()
         .map(|row| Ok(row.get_str("text")?))
         .collect()
+}
+
+/// Fills each Task's compact work progress summary from its Thread's persisted
+/// progress columns, in one batched query per read.
+async fn fill_task_work_plan_summaries(
+    exec: &mut DbExec<'_>,
+    tasks: &mut [TaskView],
+) -> Result<(), StoreError> {
+    let mut thread_ids: Vec<Id> = tasks.iter().map(|task| task.thread).collect();
+    thread_ids.sort_unstable();
+    thread_ids.dedup();
+    if thread_ids.is_empty() {
+        return Ok(());
+    }
+    let mut summaries: HashMap<Id, neha_record::state::WorkPlanSummary> = HashMap::new();
+    for chunk in batch_chunks(exec.dialect(), &thread_ids) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT thread_id, plan_json, plan_updated_at FROM threads WHERE ")
+            .where_space()
+            .push("thread_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let thread_id = required_id(row.get_str("thread_id")?)?;
+            let plan = neha_record::store::read::decode_work_plan(
+                row.get_opt_str("plan_json")?.as_deref(),
+                row.get_opt_i64("plan_updated_at")?,
+                None,
+            )?;
+            if let Some(plan) = plan {
+                summaries.insert(thread_id, neha_record::state::WorkPlanSummary::from(&plan));
+            }
+        }
+    }
+    for task in tasks {
+        task.work_plan_summary = summaries.get(&task.thread).cloned();
+    }
+    Ok(())
 }

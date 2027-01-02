@@ -97,6 +97,9 @@ pub(super) async fn dispatch(
         CommandCall::GroupArchive { group, archived } => {
             group_archive(context, account, command_id, fingerprint, group, archived).await
         }
+        CommandCall::WorkPlanClear { chat, thread } => {
+            chats::work_plan_clear(context, account, command_id, fingerprint, chat, thread).await
+        }
         CommandCall::GroupCanvasSave {
             group,
             expected_revision,

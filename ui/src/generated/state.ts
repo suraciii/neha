@@ -672,6 +672,10 @@ active_run: string | null,
  */
 plan: PlanProgress | null,
 /**
+ * The current work progress summary of this Chat's work surface.
+ */
+work_plan_summary?: WorkPlanSummary,
+/**
  * Why the followed run stands aside.
  */
 waiting?: RunWaitView | null,
@@ -741,6 +745,10 @@ active_run: string | null,
  * only the run's state.
  */
 plan: PlanProgress | null,
+/**
+ * The current work progress summary of this Chat's work surface.
+ */
+work_plan_summary?: WorkPlanSummary,
 /**
  * Why the followed run stands aside, when it does: its screen is held by
  * a User, or it asked the User to take control.
@@ -1296,6 +1304,10 @@ status: RunStatus,
  * The Run's plan progress, when it holds a plan.
  */
 plan?: PlanProgress | null,
+/**
+ * The current work progress summary of the Thread the Run works in.
+ */
+work_plan_summary?: WorkPlanSummary,
 /**
  * Whether the requesting User may stop this Run.
  *
@@ -2180,6 +2192,13 @@ group: string,
  */
 root_message: string,
 /**
+ * When the Task entered its current state, for later quiet archival.
+ *
+ * Read from the projection's runtime row; a record written before the
+ * column existed falls back to the Task's Thread activity or creation.
+ */
+state_changed_at?: string,
+/**
  * The Thread it belongs to.
  */
 thread: string,
@@ -2234,7 +2253,11 @@ state_history?: Array<TaskStateTransition>,
 /**
  * When the Thread and its bound Task were archived; absent while active.
  */
-archived_at?: string, };
+archived_at?: string,
+/**
+ * The current work progress summary of the Task's Thread.
+ */
+work_plan_summary?: WorkPlanSummary, };
 
 /**
  * The latest reply a Thread shows in its list row.
@@ -2285,7 +2308,11 @@ background?: Array<SubagentView>,
  * The earliest `due_at` of this Thread's pending deferred wakes; absent
  * when none is scheduled.
  */
-next_wake_at?: string, };
+next_wake_at?: string,
+/**
+ * The complete work progress of this Thread, populated by a named detail read.
+ */
+work_plan?: WorkPlan, };
 
 /**
  * One Thread of a Group: its Root Message and the replies under it.
@@ -2346,7 +2373,11 @@ last_activity_seq: string,
 /**
  * When the Thread was archived; absent while active.
  */
-archived_at?: string, };
+archived_at?: string,
+/**
+ * The current work progress summary of this Thread's work surface.
+ */
+work_plan_summary?: WorkPlanSummary, };
 
 /**
  * One stage of an update being applied to a Local Computer.
@@ -2379,3 +2410,49 @@ role: Role,
  * for after the password.
  */
 authenticator: boolean, };
+
+/**
+ * The authoritative work progress of one work surface `(chat, thread?)`.
+ */
+export type WorkPlan = {
+/**
+ * The whole list of steps, oldest first.
+ */
+entries: Array<PlanEntry>,
+/**
+ * When the list was last written.
+ */
+updated_at: string,
+/**
+ * The Bot or User that last wrote it, when the surface records it.
+ */
+updated_by?: string, };
+
+/**
+ * The compact progress summary a list or card carries for one work surface.
+ */
+export type WorkPlanSummary = {
+/**
+ * How many entries are done.
+ */
+done: number,
+/**
+ * How many entries the list holds.
+ */
+total: number,
+/**
+ * How many entries are doing now.
+ */
+doing_count: number,
+/**
+ * The title of the first doing entry, when one is doing.
+ */
+current_title?: string,
+/**
+ * The title of the first pending entry, when one is pending.
+ */
+next_title?: string,
+/**
+ * When the list was last written.
+ */
+updated_at: string, };

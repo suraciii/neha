@@ -214,6 +214,12 @@ pub(super) fn presentation_prompt(ssh_home: bool, offers_task_status: bool) -> S
             " Save reports as a Page.",
         )
     };
+    let long_text_sentence = if ssh_home {
+        "never paste a long report into a Card (summarize; `ask_user` for choices)"
+    } else {
+        "never paste a report or Page into a Card (summarize, link the Page; \
+         `ask_user` for choices)"
+    };
     let widget_sentence = " For interactive tools, calculators, live charts, or custom SVG visuals, read \
          `neha:doc` `visual-page` and call `present_widget`.";
     let task_status_sentence = if offers_task_status {
@@ -229,10 +235,9 @@ pub(super) fn presentation_prompt(ssh_home: bool, offers_task_status: bool) -> S
          (e.g. \"Will it rain tomorrow?\") or explanation. For a \
          bullet list of 3+ `label: value` facts or items—e.g. {examples}—use `present_card` \
          instead of prose bullets; never write `[Card]` text or a plain-text Card—it never \
-         renders. Keep Cards compact (`metric`/`detail`/`fold`/`tabs`/`row`/`meter`/`badge`): \
-         `row` 2–4 short items, `meter` percent/progress, `badge` short status; `text` \
-         1–2 sentence note/source—never paste a report or Page into a Card (summarize, \
-         link the Page; `ask_user` for choices); plain labels, no boilerplate; \
+         renders. Keep Cards compact (`metric`/`detail`/`fold`/`tabs`; `row` 2–4 short items, \
+         `meter` percent/progress, `badge` short status); `text` 1–2 sentence note/source—\
+         {long_text_sentence}; plain labels, no boilerplate; \
          do not repeat the Card's details in prose—add one short line or end with no \
          extra prose if the Card stands alone.{widget_sentence} Use \
          fenced ```vega-lite (inline `data.values`, no external `url`/`image`) for \
