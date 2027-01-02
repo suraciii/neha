@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
-import { resolvedTheme } from "@/shared/lib/interaction";
+import { type ResolvedTheme, resolvedTheme } from "@/shared/lib/interaction";
 import CodeBlock from "./CodeBlock";
 import type { MarkdownDiagram } from "./MermaidBlock";
 import VisualFrame from "./VisualFrame";
@@ -49,8 +49,7 @@ function isCoarsePointer(): boolean {
 }
 
 function showTapTooltip(target: Element, clientX: number, clientY: number): boolean {
-  const item = (target as Element & { __data__?: { tooltip?: unknown } }).__data__;
-  if (!item || item.tooltip == null) return false;
+  if (!tapTooltipItem(target)) return false;
   if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return false;
   const event =
     typeof PointerEvent === "function"
@@ -65,10 +64,25 @@ function showTapTooltip(target: Element, clientX: number, clientY: number): bool
   return true;
 }
 
+function tapTooltipItem(target: Element): { tooltip?: unknown } | null {
+  const item = (target as Element & { __data__?: { tooltip?: unknown } }).__data__;
+  return item && item.tooltip != null ? item : null;
+}
+
 function VegaStage(props: VegaStageProps) {
   const [tooltip, setTooltip] = createSignal<ChartTooltipState | null>(null);
   const [host, setHost] = createSignal<HTMLDivElement | null>(null);
   const [tipEl, setTipEl] = createSignal<HTMLDivElement | null>(null);
+  let activeTap: Element | null = null;
+  let activeTapX = 0;
+  let activeTapY = 0;
+  let lastTooltip: ChartTooltipState | null = null;
+
+  const clearTooltip = () => {
+    activeTap = null;
+    lastTooltip = null;
+    setTooltip(null);
+  };
 
   createEffect(
     () => ({
@@ -80,33 +94,59 @@ function VegaStage(props: VegaStageProps) {
     ({ spec, mod, container, theme }) => {
       if (!container) return;
       let canceled = false;
-      let activeTap: Element | null = null;
-      const clearTooltip = () => {
-        activeTap = null;
-        setTooltip(null);
-      };
+      activeTap = null;
+      lastTooltip = null;
       container.addEventListener("mouseleave", clearTooltip);
       const onChartClick = (event: MouseEvent) => {
         if (!isCoarsePointer()) return;
-        event.preventDefault();
-        event.stopPropagation();
         const target = event.target instanceof Element ? event.target : null;
-        if (!target || !container.contains(target) || activeTap === target) {
+        const tooltipOpen = lastTooltip !== null;
+        if (!target || !container.contains(target) || !tapTooltipItem(target)) {
+          if (!tooltipOpen) return;
+          event.preventDefault();
+          event.stopPropagation();
+          clearTooltip();
+          return;
+        }
+        const samePoint =
+          activeTap === target &&
+          Math.abs(event.clientX - activeTapX) <= 8 &&
+          Math.abs(event.clientY - activeTapY) <= 8;
+        if (samePoint) {
+          event.preventDefault();
+          event.stopPropagation();
           clearTooltip();
           return;
         }
         if (!showTapTooltip(target, event.clientX, event.clientY)) {
+          if (!tooltipOpen) return;
+          event.preventDefault();
+          event.stopPropagation();
           clearTooltip();
           return;
         }
+        if (lastTooltip === null) {
+          if (!tooltipOpen) return;
+          event.preventDefault();
+          event.stopPropagation();
+          clearTooltip();
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
         activeTap = target;
+        activeTapX = event.clientX;
+        activeTapY = event.clientY;
       };
       container.addEventListener("click", onChartClick);
 
       let handle: ReturnType<VegaRendererModule["createVegaLiteChart"]> | null = null;
       try {
         handle = mod.createVegaLiteChart(container, spec, theme, (next) => {
-          if (!canceled) setTooltip(next);
+          if (canceled) return;
+          lastTooltip = next;
+          if (next === null) activeTap = null;
+          setTooltip(next);
         });
       } catch {
         container.removeEventListener("mouseleave", clearTooltip);
@@ -125,12 +165,31 @@ function VegaStage(props: VegaStageProps) {
 
       return () => {
         canceled = true;
+        activeTap = null;
+        lastTooltip = null;
         container.removeEventListener("mouseleave", clearTooltip);
         container.removeEventListener("click", onChartClick);
         handle?.finalize();
         setTooltip(null);
         props.onRenderState?.(false);
       };
+    },
+  );
+
+  // A tap outside the chart container closes an open tooltip: mobile browsers
+  // do not emit `mouseleave` when the pointer lifts over surrounding prose.
+  createEffect(
+    () => tooltip() !== null,
+    (open) => {
+      if (!open) return;
+      const onDocumentPointerDown = (event: Event) => {
+        const container = host();
+        const target = event.target;
+        if (container && target instanceof Node && container.contains(target)) return;
+        clearTooltip();
+      };
+      document.addEventListener("pointerdown", onDocumentPointerDown, true);
+      return () => document.removeEventListener("pointerdown", onDocumentPointerDown, true);
     },
   );
 
@@ -261,7 +320,21 @@ export default function VegaChartBlock(props: VegaChartBlockProps) {
     const svg = frameEl?.querySelector<SVGSVGElement>(".md-visual__chart svg");
     if (!svg) return null;
     try {
-      const outer = svg.outerHTML;
+      const clone = svg.cloneNode(true) as SVGSVGElement;
+      if (!clone.hasAttribute("xmlns")) {
+        clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+      }
+      // The live chart sits on Neha's surface; an exported SVG opened in the
+      // dark FileLightbox needs the same opaque backdrop to stay readable.
+      const backdrop = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      backdrop.setAttribute("width", "100%");
+      backdrop.setAttribute("height", "100%");
+      backdrop.setAttribute("fill", readSurfaceColor(frameEl, resolvedTheme()));
+      clone.insertBefore(backdrop, clone.firstChild);
+      const outer =
+        typeof XMLSerializer === "function"
+          ? new XMLSerializer().serializeToString(clone)
+          : clone.outerHTML;
       if (!outer) return null;
       const width = readSvgDimension(svg, "width");
       const height = readSvgDimension(svg, "height");
@@ -306,6 +379,16 @@ export default function VegaChartBlock(props: VegaChartBlockProps) {
       )}
     </Show>
   );
+}
+
+function readSurfaceColor(scopeEl: Element | null, theme: ResolvedTheme): string {
+  const fallback = theme === "dark" ? "#1a1a1a" : "#ffffff";
+  if (typeof document === "undefined" || typeof getComputedStyle !== "function") {
+    return fallback;
+  }
+  const target = scopeEl?.isConnected ? scopeEl : document.documentElement;
+  const value = getComputedStyle(target).getPropertyValue("--raised").trim();
+  return value || fallback;
 }
 
 function readSvgDimension(svg: SVGSVGElement, attr: "width" | "height"): number {
