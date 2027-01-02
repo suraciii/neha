@@ -490,24 +490,18 @@ export function createLibrary(deps: LibraryDeps) {
     return added;
   }
 
-  function connectServer(server: string, token: string, scope: "space" | "user"): Promise<boolean> {
+  function connectServer(server: string, token: string): Promise<boolean> {
     if (token === "") return Promise.resolve(false);
-    const known = servers().find((known) => known.server === server);
-    const effectiveScope = known?.scope === "space" ? scope : "user";
-    if (effectiveScope === "space") {
-      if (!isAdmin() || known === undefined) return Promise.resolve(false);
-      // mcp_add attaches a Space credential to an existing Space HTTP server by
-      // its name and address. A historical stdio row is refused by the Space.
-      return libraryCommand(() =>
-        commands.command("mcp_add", {
-          name: known.name,
-          url: known.url ?? "",
-          scope: "space",
-          credential: token,
-        }),
-      );
-    }
     return libraryCommand(() => commands.command("mcp_connect", { server, credential: token }));
+  }
+
+  function disconnectServer(server: string, clearLegacySpace = false): Promise<boolean> {
+    return libraryCommand(() =>
+      commands.command("mcp_disconnect", {
+        server,
+        ...(clearLegacySpace ? { clear_legacy_space: true } : {}),
+      }),
+    );
   }
 
   async function retryServer(_server: string): Promise<boolean> {
@@ -1456,22 +1450,20 @@ export function createLibrary(deps: LibraryDeps) {
       (server) => server.name === input.name && server.url === input.url,
     );
     const args = existing
-      ? { server: existing.server, scope: input.scope }
+      ? { server: existing.server }
       : { name: input.name, url: input.url, scope: input.scope };
     return runSignIn(args, popup, onCompleted);
   }
 
-  function startServerSignIn(server: string, scope: "space" | "user"): Promise<void> {
+  function startServerSignIn(server: string): Promise<void> {
     if (libraryBusy()) return Promise.resolve();
     const popup = openSignInWindow();
     setSignInFallback(null);
-    return runSignIn({ server, scope }, popup);
+    return runSignIn({ server }, popup);
   }
 
   async function runSignIn(
-    args:
-      | { server: string; scope: "space" | "user" }
-      | { name: string; url: string; scope: "space" | "user" },
+    args: { server: string } | { name: string; url: string; scope: "space" | "user" },
     popup: Window | null,
     onCompleted?: (result: { server: string; connected: boolean }) => void,
   ): Promise<void> {
@@ -1582,6 +1574,7 @@ export function createLibrary(deps: LibraryDeps) {
     actions: {
       addIntegration,
       connectServer,
+      disconnectServer,
       retryServer,
       serverOAuthInfo,
       setServerOAuthClient,

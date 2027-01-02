@@ -272,6 +272,7 @@
     .skill-save-card {
       width: 100%;
       padding: var(--sp-3);
+      border-radius: var(--r-card-phone);
     }
 
     .skill-save-card--saved,

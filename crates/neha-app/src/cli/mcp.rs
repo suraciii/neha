@@ -8,10 +8,10 @@ use clap::Subcommand;
 use neha::id::Id;
 use neha::plugin::{McpUrlPreviewRequest, McpUrlPreviewView};
 use neha::record::{McpScope, McpTransport, OAuthTokenAuthMethod};
-use neha::surface::{CommandCall, McpAdd, VaultSecret};
+use neha::surface::{CommandCall, McpAdd, McpDisconnect, VaultSecret};
 use neha_space::oauth::CLIENT_METADATA_ORIGIN_REQUIRED;
 use neha_space_api::responses::{
-    McpAddResult, McpConnectResult, McpConnectionReason, McpOAuthClientResult,
+    McpAddResult, McpConnectResult, McpConnectionReason, McpDisconnectResult, McpOAuthClientResult,
     McpOAuthClientSource, McpOAuthInfoReason, McpOAuthInfoResult, McpRemoveResult, McpServer,
     McpToolsResult,
 };
@@ -29,6 +29,12 @@ mod sign_in;
 pub(super) enum McpCommand {
     /// Connect an MCP server.
     ///
+    /// `--scope` chooses whether a new server belongs to the Space (the
+    /// default, which only the Admin may add) or to you alone. The credential
+    /// is always stored in your own personal slot, never in a shared Space
+    /// slot: naming an existing Space server again attaches your personal
+    /// credential to it.
+    ///
     /// The credential comes from NEHA_MCP_TOKEN, never from the command line.
     /// With the token set, the Space connects the server at once; naming an
     /// existing Space server again attaches the credential to it.
@@ -45,8 +51,9 @@ pub(super) enum McpCommand {
         /// The address it speaks Streamable HTTP at: https, or http on the
         /// Space's own loopback.
         url: String,
-        /// Connect it for the signed-in User alone; without it the Space is
-        /// the scope, which only the Admin may add to.
+        /// For a new server, connect it for the signed-in User alone; without
+        /// it a new server belongs to the Space, which only the Admin may add
+        /// to. The credential is always your own personal credential.
         #[arg(long, value_parser = parse_mcp_scope)]
         scope: Option<McpScope>,
     },
@@ -100,6 +107,22 @@ pub(super) enum McpCommand {
         /// Remove without asking for confirmation.
         #[arg(long)]
         yes: bool,
+    },
+    /// Disconnect your personal credential from an MCP server.
+    ///
+    /// The server and its Bot enablement stay; only your stored credential is
+    /// removed. An Admin may instead clear a Space server's retired
+    /// Space-shared credential with `--clear-legacy-space`.
+    Disconnect {
+        /// The server identifier or exact name.
+        server: String,
+        /// Clear a Space server's retired Space-shared credential instead of
+        /// your own personal credential (Admin only).
+        #[arg(long)]
+        clear_legacy_space: bool,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Manage the OAuth client a remote MCP server signs in with.
     ///
@@ -358,6 +381,28 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
                 println!("{line}");
             }
         }
+        McpCommand::Disconnect {
+            server,
+            clear_legacy_space,
+            json,
+        } => {
+            let server = resolve_mcp(&credential, &server).await?;
+            let result: McpDisconnectResult = client::command_typed(
+                &credential,
+                CommandCall::McpDisconnect(McpDisconnect {
+                    server,
+                    clear_legacy_space,
+                }),
+            )
+            .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                for line in mcp_disconnect_lines(&result, clear_legacy_space) {
+                    println!("{line}");
+                }
+            }
+        }
         McpCommand::OAuth { command } => match command {
             OAuthCommand::Show { server, json } => {
                 let server = resolve_mcp(&credential, &server).await?;
@@ -420,6 +465,21 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
 /// still owes or has finished.
 fn mcp_remove_lines(result: &McpRemoveResult) -> Vec<String> {
     vec![format!("Removed MCP server {}.", result.name)]
+}
+
+/// The line `neha mcp disconnect` prints.
+fn mcp_disconnect_lines(result: &McpDisconnectResult, clear_legacy_space: bool) -> Vec<String> {
+    if clear_legacy_space {
+        vec![format!(
+            "Cleared the legacy Space credential for MCP server {}.",
+            result.server
+        )]
+    } else {
+        vec![format!(
+            "Disconnected your credential from MCP server {}.",
+            result.server
+        )]
+    }
 }
 
 /// Formats one remote MCP URL preview for terminal output.
@@ -998,13 +1058,12 @@ pub(super) fn mcp_reach_label(server: &McpServer) -> String {
     line
 }
 
-/// The scope of one MCP server view: the Space, or the User who connected it.
+/// The scope of one MCP server view: the Space, or the User who owns it.
 fn mcp_scope_label(server: &McpServer) -> String {
     mcp_scope_text(server.scope, server.user)
 }
 
-/// Names where one MCP server's credential belongs: the Space, or the User who
-/// connected it.
+/// Names one MCP server's scope: the Space, or the User who owns it.
 pub(super) fn mcp_scope_text(scope: McpScope, user: Option<Id>) -> String {
     match (scope, user) {
         (McpScope::User, Some(user)) => format!("user {user}"),
@@ -1093,8 +1152,9 @@ mod tests {
     use neha::surface::{CommandCall, McpAdd, McpSignInStart};
     use neha_space::oauth::CLIENT_METADATA_ORIGIN_REQUIRED;
     use neha_space_api::responses::{
-        McpAddResult, McpConnectionReason, McpOAuthClientResult, McpOAuthClientSource,
-        McpOAuthClientView, McpOAuthInfoReason, McpOAuthInfoResult, McpRemoveResult, McpServer,
+        McpAddResult, McpConnectionReason, McpDisconnectResult, McpOAuthClientResult,
+        McpOAuthClientSource, McpOAuthClientView, McpOAuthInfoReason, McpOAuthInfoResult,
+        McpRemoveResult, McpServer,
     };
 
     use crate::cli::{Cli, Top};
@@ -1104,9 +1164,9 @@ mod tests {
         AnonymousMcpAdd, CLIENT_METADATA_LOOPBACK_ERROR, ExistingMcpAdd, McpAddPlan, McpCommand,
         OAuthClientAuthMethod, OAuthCommand, anonymous_mcp_add, existing_mcp_add, existing_server,
         existing_server_row, loopback_sign_in_error, mcp_add_lines, mcp_add_plan,
-        mcp_existing_lines, mcp_oauth_clear_lines, mcp_oauth_client_secret, mcp_oauth_set_lines,
-        mcp_oauth_show_lines, mcp_preview_lines, mcp_remove_lines, mcp_row, mcp_rows,
-        oauth_client_secret, oauth_client_secret_for,
+        mcp_disconnect_lines, mcp_existing_lines, mcp_oauth_clear_lines, mcp_oauth_client_secret,
+        mcp_oauth_set_lines, mcp_oauth_show_lines, mcp_preview_lines, mcp_remove_lines, mcp_row,
+        mcp_rows, oauth_client_secret, oauth_client_secret_for,
     };
 
     /// Parses a CLI command line.
@@ -1216,6 +1276,57 @@ mod tests {
         assert!(protected_lines.contains(&"tools: 0".to_owned()));
     }
 
+    #[test]
+    fn mcp_disconnect_parses_and_formats() {
+        match parse(&["mcp", "disconnect", "s1"]) {
+            Top::Mcp {
+                command:
+                    McpCommand::Disconnect {
+                        server,
+                        clear_legacy_space,
+                        json,
+                    },
+            } => {
+                assert_eq!(server, "s1");
+                assert!(!clear_legacy_space);
+                assert!(!json);
+            }
+            _ => panic!("mcp disconnect did not parse"),
+        }
+        match parse(&["mcp", "disconnect", "s1", "--clear-legacy-space", "--json"]) {
+            Top::Mcp {
+                command:
+                    McpCommand::Disconnect {
+                        server,
+                        clear_legacy_space,
+                        json,
+                    },
+            } => {
+                assert_eq!(server, "s1");
+                assert!(clear_legacy_space);
+                assert!(json);
+            }
+            _ => panic!("mcp disconnect flags did not parse"),
+        }
+        let server = Id::new();
+        let result = McpDisconnectResult {
+            server,
+            user: Id::new(),
+        };
+        assert_eq!(
+            mcp_disconnect_lines(&result, false),
+            vec![format!(
+                "Disconnected your credential from MCP server {server}."
+            )]
+        );
+        assert_eq!(
+            mcp_disconnect_lines(&result, true),
+            vec![format!(
+                "Cleared the legacy Space credential for MCP server {server}."
+            )]
+        );
+    }
+
     /// One MCP server with every field a row reads, in the HTTP state.
     fn server(name: &str) -> McpServer {
         McpServer {
@@ -1238,6 +1349,7 @@ mod tests {
             reason: None,
             oauth_client: None,
             space_oauth_client: None,
+            legacy_space_credential: false,
         }
     }
 

@@ -40,9 +40,9 @@ pub use collaboration::{
 pub use mcp::{
     BotMcpResult, McpAddResult, McpAppAuthStatus, McpAppCallResult, McpAppConfirmationStatus,
     McpAppOkStatus, McpAppResourceContents, McpAppResourceResult, McpConnectResult,
-    McpConnectionReason, McpCredentialKind, McpOAuthClientResult, McpOAuthInfoReason,
-    McpOAuthInfoResult, McpRemoveResult, McpResourceContent, McpServer, McpSignInStartResult,
-    McpSignInState, McpSignInStatusResult, McpTool, McpToolsResult,
+    McpConnectionReason, McpCredentialKind, McpDisconnectResult, McpOAuthClientResult,
+    McpOAuthInfoReason, McpOAuthInfoResult, McpRemoveResult, McpResourceContent, McpServer,
+    McpSignInStartResult, McpSignInState, McpSignInStatusResult, McpTool, McpToolsResult,
 };
 pub use neha::ssh::SshProbeResult;
 pub use neha::surface::{McpOAuthClientSource, McpOAuthClientView};
@@ -298,6 +298,7 @@ macro_rules! with_command_results {
             "mcp_app_resource" => $crate::responses::McpAppResourceResult,
             "mcp_remove" => $crate::responses::McpRemoveResult,
             "mcp_connect" => $crate::responses::McpConnectResult,
+            "mcp_disconnect" => $crate::responses::McpDisconnectResult,
             "mcp_sign_in_start" => $crate::responses::McpSignInStartResult,
             "mcp_sign_in_status" => $crate::responses::McpSignInStatusResult,
             "mcp_sign_in_finish" => $crate::responses::McpSignInStatusResult,

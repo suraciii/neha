@@ -242,10 +242,11 @@ pub(super) async fn fake_refresh_landscape_with_tools(
     }
 }
 
-/// Stores an expiring OAuth credential in a server's Space slot.
+/// Stores an expiring OAuth credential in a server's acting User slot.
 pub(super) async fn store_expired_credential(
     running: &Running,
     server: Id,
+    account: Id,
     landscape: &RefreshLandscape,
 ) -> StoredMcpCredential {
     let now = std::time::SystemTime::now()
@@ -272,7 +273,7 @@ pub(super) async fn store_expired_credential(
     running
         .test_fields()
         .secrets
-        .store_stored_mcp_credential(server, None, &stored)
+        .store_stored_mcp_credential(server, Some(account), &stored)
         .await
         .unwrap();
     stored
@@ -282,11 +283,14 @@ pub(super) async fn store_expired_credential(
 async fn an_expired_oauth_credential_refreshes_before_the_list_probe() {
     let landscape = fake_refresh_landscape(false).await;
     let (_dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap();
+    let account: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let mut socket = open_socket(&running, token).await;
     // The server first enters the Space with a static token, which the fake
     // server accepts for the registration probe.
     let server = add_mcp_server(&mut socket, "mail", &landscape.mcp_url, Some("seed-token")).await;
-    store_expired_credential(&running, server, &landscape).await;
+    store_expired_credential(&running, server, account, &landscape).await;
 
     let listed = command(&mut socket, Id::new(), CommandCall::McpList).await;
     let row = listed
@@ -296,7 +300,7 @@ async fn an_expired_oauth_credential_refreshes_before_the_list_probe() {
         .find(|row| row["server"] == json!(server))
         .expect("the list holds the server");
     assert_eq!(row["connected"], json!(true));
-    assert_eq!(row["credential"], json!("space"));
+    assert_eq!(row["credential"], json!("user"));
 
     let refresh = landscape
         .token_forms()
@@ -326,7 +330,7 @@ async fn an_expired_oauth_credential_refreshes_before_the_list_probe() {
     let stored = running
         .test_fields()
         .secrets
-        .stored_mcp_credential(server, None)
+        .stored_mcp_credential(server, Some(account))
         .await
         .unwrap()
         .unwrap();
@@ -340,9 +344,12 @@ async fn an_expired_oauth_credential_refreshes_before_the_list_probe() {
 async fn a_revoked_refresh_is_visible_once_and_not_retried() {
     let landscape = fake_refresh_landscape(true).await;
     let (_dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap();
+    let account: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let mut socket = open_socket(&running, token).await;
     let server = add_mcp_server(&mut socket, "mail", &landscape.mcp_url, Some("seed-token")).await;
-    store_expired_credential(&running, server, &landscape).await;
+    store_expired_credential(&running, server, account, &landscape).await;
 
     for _ in 0..2 {
         let listed = command(&mut socket, Id::new(), CommandCall::McpList).await;
@@ -363,7 +370,7 @@ async fn a_revoked_refresh_is_visible_once_and_not_retried() {
     let stored = running
         .test_fields()
         .secrets
-        .stored_mcp_credential(server, None)
+        .stored_mcp_credential(server, Some(account))
         .await
         .unwrap()
         .unwrap();

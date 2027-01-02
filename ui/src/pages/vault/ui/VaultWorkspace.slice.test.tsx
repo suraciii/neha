@@ -956,7 +956,7 @@ describe("VaultPage workspace slice", () => {
     expect(view.baseElement.querySelector('[data-vault-mcp="s3"]')).toBeTruthy();
     expect(view.baseElement.querySelector('[data-vault-mcp="s2"]')).toBeNull();
     expect(view.baseElement.textContent).toContain("Plugin credentials");
-    expect(view.baseElement.textContent).toContain("Space credential");
+    expect(view.baseElement.textContent).not.toContain("Space credential");
     expect(view.baseElement.textContent).toContain("Connected");
 
     flush(() => fireEvent.click(button(view, "Manage in Plugins")));

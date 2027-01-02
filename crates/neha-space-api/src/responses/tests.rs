@@ -831,6 +831,10 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("mcp_connect").expect("the map answers mcp_connect");
                 "mcp_connect"
             }
+            CommandCall::McpDisconnect(..) => {
+                result_type("mcp_disconnect").expect("the map answers mcp_disconnect");
+                "mcp_disconnect"
+            }
             CommandCall::McpSignInStart(..) => {
                 result_type("mcp_sign_in_start").expect("the map answers mcp_sign_in_start");
                 "mcp_sign_in_start"
@@ -1286,6 +1290,38 @@ fn an_mcp_add_of_a_stdio_server_reads_its_null_address() {
 }
 
 #[test]
+fn an_mcp_server_without_the_legacy_flag_reads_false_and_omits_it() {
+    let server = Id::new();
+    let by = Id::new();
+    let answer: McpServer = serde_json::from_value(json!({
+        "server": server,
+        "name": "docs",
+        "url": "https://mcp.example.com/mcp",
+        "scope": "space",
+        "user": null,
+        "by": by,
+        "by_name": "Ada",
+        "connected": true,
+    }))
+    .expect("an answer without the legacy flag reads");
+    assert!(!answer.legacy_space_credential);
+    let wire = serde_json::to_value(&answer).unwrap();
+    assert!(
+        wire.get("legacy_space_credential").is_none(),
+        "a false legacy flag is omitted from the wire"
+    );
+
+    let mut flagged = wire;
+    flagged["legacy_space_credential"] = json!(true);
+    let flagged: McpServer = serde_json::from_value(flagged).expect("a flagged answer reads");
+    assert!(flagged.legacy_space_credential);
+    assert_eq!(
+        serde_json::to_value(&flagged).unwrap()["legacy_space_credential"],
+        json!(true)
+    );
+}
+
+#[test]
 fn a_vault_decline_reads_the_expired_answer_as_expired() {
     let request = Id::new();
     let run = Id::new();
@@ -1478,7 +1514,7 @@ fn a_vault_submit_answer_keeps_the_recorded_persistence() {
 fn result_map_pins_the_command_variant_count() {
     assert_eq!(
         commands().len(),
-        241,
+        242,
         "the result map and the CommandCall variants disagree; update this pin with the next variant"
     );
 }

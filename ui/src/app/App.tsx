@@ -3238,7 +3238,6 @@ export default function App() {
                                       onRefresh={refreshVault}
                                       onOpenPlugins={manageMcpCredentials}
                                       onHead={setVaultHead}
-                                      soloLocal={soloLocal()}
                                     />
                                   </Loading>
                                 )}

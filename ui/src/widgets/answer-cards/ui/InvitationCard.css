@@ -3,7 +3,7 @@
     width: min(100%, 520px);
     max-width: 100%;
     min-width: 0;
-    padding: 12px 14px;
+    padding: var(--sp-3);
   }
 
   .invitation-card__row {
@@ -63,14 +63,22 @@
     margin-top: var(--gap-item);
   }
 
-  .invitation-card__copy[data-state="copied"],
-  .invitation-card__copy[data-state="copied"]:hover:not(:disabled) {
+  .invitation-card__copy[data-state="copied"] {
     color: var(--success);
   }
 
-  .invitation-card__copy[data-state="failed"],
-  .invitation-card__copy[data-state="failed"]:hover:not(:disabled) {
+  .invitation-card__copy[data-state="failed"] {
     color: var(--danger);
+  }
+
+  @media (hover: hover) {
+    .invitation-card__copy[data-state="copied"]:hover:not(:disabled) {
+      color: var(--success);
+    }
+
+    .invitation-card__copy[data-state="failed"]:hover:not(:disabled) {
+      color: var(--danger);
+    }
   }
 
   .invitation-card__notice {
@@ -105,6 +113,12 @@
     --attention-soft: var(--card-pill-active);
     --accent-line: var(--card-line);
     --attention-line: var(--card-line);
+  }
+
+  @media (max-width: 560px) {
+    .invitation-card {
+      border-radius: var(--r-card-phone);
+    }
   }
 
   @media (forced-colors: active) {

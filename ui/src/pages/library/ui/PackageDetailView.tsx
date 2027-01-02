@@ -36,22 +36,18 @@ export interface PackageDetailViewProps {
   bots: Bot[];
   accountId: string;
   isAdmin: boolean;
-  members: number;
-  // A one-person Local Deployment never offers a Space credential scope.
-  soloLocal?: boolean;
   busy: boolean;
   error: string | null;
   updateAvailable: boolean;
-  scope: "space" | "user";
-  onScopeChange: (scope: "space" | "user") => void;
   onUpdate?: (plugin: string) => Promise<boolean>;
   /** Open the same-level Bot assignment page for this package. */
   onBots?: () => void;
   /** The Bot the fresh install enabled automatically, when one did. */
   autoBotName?: string | null;
   onUndoAutomatic?: () => Promise<boolean>;
-  onConnect: (server: string, token: string, scope: "space" | "user") => Promise<void>;
-  onSignIn: (server: string, scope: "space" | "user") => Promise<void>;
+  onConnect: (server: string, token: string) => Promise<void>;
+  onSignIn: (server: string) => Promise<void>;
+  onDisconnect: (server: string, clearLegacySpace: boolean) => Promise<void>;
   onRetry: (server: string) => Promise<void>;
   onOAuthInfo: (
     server: string,
@@ -415,15 +411,12 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                   servers={props.servers}
                   accountId={props.accountId}
                   isAdmin={props.isAdmin}
-                  members={props.members}
-                  soloLocal={props.soloLocal}
                   packageName={view().name}
                   packageSource={view().source}
                   busy={props.busy}
-                  scope={props.scope}
-                  onScopeChange={props.onScopeChange}
                   onSignIn={props.onSignIn}
                   onConnect={props.onConnect}
+                  onDisconnect={props.onDisconnect}
                   onRetry={props.onRetry}
                   onOAuthInfo={props.onOAuthInfo}
                   onOAuthClientSet={props.onOAuthClientSet}
@@ -738,7 +731,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
               const read = () => props.serverTools[server.server];
               const result = () => read()?.result ?? null;
               function signIn() {
-                void props.onSignIn(server.server, props.soloLocal ? "user" : props.scope);
+                void props.onSignIn(server.server);
               }
               function retry() {
                 void props.onRetry(server.server);

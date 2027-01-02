@@ -185,7 +185,7 @@ pub struct McpAdd {
     /// Streamable HTTP and no longer launches a `stdio` server.
     #[serde(default)]
     pub url: String,
-    /// Where the credential touches the record.
+    /// Where the server belongs: the Space, or the User who adds it.
     pub scope: crate::record::McpScope,
     /// The credential, which the Space stores encrypted. Absent connects the
     /// server without one.
@@ -297,7 +297,7 @@ pub struct McpSignInStart {
     /// The address a new server speaks Streamable HTTP at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    /// Where the credential belongs when the server is new.
+    /// Where the server belongs when it is new.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<crate::record::McpScope>,
     /// The loopback redirect base a command line owns, when the flow should
@@ -309,6 +309,20 @@ pub struct McpSignInStart {
     /// `http://127.0.0.1:4711`; any path the caller writes is ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect_uri: Option<String>,
+}
+
+/// The parameters of `mcp_disconnect`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct McpDisconnect {
+    /// The server to disconnect.
+    pub server: Id,
+    /// Clear the retired Space-shared credential slot instead of the caller's
+    /// personal credential. Only an Admin may clear a Space server's legacy
+    /// shared credential.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_legacy_space: bool,
 }
 
 /// The parameters of `skill_add`.

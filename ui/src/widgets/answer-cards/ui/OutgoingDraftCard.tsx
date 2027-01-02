@@ -223,7 +223,11 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
     const next = latestLocalValues();
     props.onDraftChange?.(next);
   };
-  const validation = () => validateOutgoingDraft(displayedValues(), props.draft.kind);
+  const validateDraft = (values: OutgoingDraftValues) =>
+    validateOutgoingDraft(values, props.draft.kind, {
+      requireTo: mapped("to") || props.draft.kind !== "post",
+    });
+  const validation = () => validateDraft(displayedValues());
   const errorText = (error: keyof typeof OUTGOING_DRAFT_ERROR_KEYS | null) =>
     editableNow() && error !== null && error !== undefined
       ? t(OUTGOING_DRAFT_ERROR_KEYS[error])
@@ -273,7 +277,7 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
       return;
     }
     const values = latestDisplayedValues();
-    if (!validateOutgoingDraft(values, props.draft.kind).valid) return;
+    if (!validateDraft(values).valid) return;
     props.onSend?.(normalizeOutgoingDraftValues(values));
   };
   const decline = () => {
@@ -337,26 +341,28 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
       </Show>
 
       <div class="outgoing-draft__fields">
-        <Field label={t("outgoingDraft.to")} error={errorText(validation().to)}>
-          <Input
-            name="outgoing_draft_to"
-            type="text"
-            inputmode={props.draft.kind === "email" ? "email" : "text"}
-            autocomplete="off"
-            spellcheck={false}
-            value={shownTo()}
-            readonly={!editableNow()}
-            disabled={props.pending === true && editableNow()}
-            placeholder={t(
-              props.draft.kind === "email"
-                ? "outgoingDraft.to.placeholder"
-                : "outgoingDraft.to.placeholder.other",
-            )}
-            onInput={(event) => {
-              commitEdit({ to: event.currentTarget.value });
-            }}
-          />
-        </Field>
+        <Show when={mapped("to") || props.draft.kind !== "post"}>
+          <Field label={t("outgoingDraft.to")} error={errorText(validation().to)}>
+            <Input
+              name="outgoing_draft_to"
+              type="text"
+              inputmode={props.draft.kind === "email" ? "email" : "text"}
+              autocomplete="off"
+              spellcheck={false}
+              value={shownTo()}
+              readonly={!editableNow()}
+              disabled={props.pending === true && editableNow()}
+              placeholder={t(
+                props.draft.kind === "email"
+                  ? "outgoingDraft.to.placeholder"
+                  : "outgoingDraft.to.placeholder.other",
+              )}
+              onInput={(event) => {
+                commitEdit({ to: event.currentTarget.value });
+              }}
+            />
+          </Field>
+        </Show>
         <Show when={mapped("subject")}>
           <Field label={t("outgoingDraft.subject")} error={errorText(validation().subject)}>
             <Input

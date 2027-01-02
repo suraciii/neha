@@ -53,9 +53,6 @@ export interface VaultPageProps {
   computers?: Accessor<Computer[]>;
   entries: Accessor<VaultEntry[]>;
   status: Accessor<VaultReadStatus>;
-  // A one-person Local Deployment has no other person to attribute a Space
-  // MCP credential to, so its rows omit the scope/owner prefix.
-  soloLocal?: boolean;
   onRefresh: () => Promise<"ready" | "error" | "superseded">;
   onOpenPlugins: () => void;
   // Narrows the phone's Settings head to the page that is open.
@@ -77,19 +74,6 @@ function viewEntryId(current: VaultView): string | null {
   return current.kind === "detail" || current.kind === "edit" || current.kind === "replace"
     ? current.id
     : null;
-}
-
-function credentialLabel(kind: string): string {
-  switch (kind) {
-    case "space":
-      return t("vault.mcp.credential.space");
-    case "user":
-      return t("vault.mcp.credential.user");
-    case "space-and-user":
-      return t("vault.mcp.credential.both");
-    default:
-      return kind;
-  }
 }
 
 export default function VaultPage(props: VaultPageProps) {
@@ -387,11 +371,7 @@ export default function VaultPage(props: VaultPageProps) {
             </Show>
             <Show when={workspace.mcpServers().length > 0}>
               <ul class="vault-rows">
-                <ForMcp
-                  servers={workspace.mcpServers()}
-                  soloLocal={props.soloLocal === true}
-                  onOpenPlugins={props.onOpenPlugins}
-                />
+                <ForMcp servers={workspace.mcpServers()} onOpenPlugins={props.onOpenPlugins} />
               </ul>
             </Show>
           </section>
@@ -469,7 +449,7 @@ export default function VaultPage(props: VaultPageProps) {
   );
 }
 
-function ForMcp(props: { servers: McpServer[]; soloLocal?: boolean; onOpenPlugins: () => void }) {
+function ForMcp(props: { servers: McpServer[]; onOpenPlugins: () => void }) {
   return (
     <For each={props.servers}>
       {(server) => (
@@ -477,14 +457,7 @@ function ForMcp(props: { servers: McpServer[]; soloLocal?: boolean; onOpenPlugin
           <span class="vault-entry__copy">
             <span class="vault-entry__label">{server.name}</span>
             <span class="vault-entry__meta">
-              <Show when={!props.soloLocal}>
-                {server.scope === "space" ? t("vault.mcp.scope.space") : t("vault.mcp.scope.user")}{" "}
-                · {server.by_name} ·{" "}
-              </Show>
               {server.connected ? t("vault.mcp.connected") : t("vault.mcp.disconnected")}
-              <Show when={!props.soloLocal ? server.credential : null}>
-                {(kind) => <> · {credentialLabel(kind())}</>}
-              </Show>
             </span>
           </span>
           <Button variant="ghost" size="sm" iconEnd="external" onClick={props.onOpenPlugins}>
