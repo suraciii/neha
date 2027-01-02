@@ -920,7 +920,7 @@ async fn pre_run_compaction_reattaches_the_trigger_turn_thread_note() {
         unavailable_mcps: Vec::new(),
         screens: neha_bot::run::ScreenOffer::NONE,
     };
-    let (mut history, _, _) = neha_bot::run::compact_history(
+    let (mut history, _, _, _) = neha_bot::run::compact_history(
         store,
         state,
         &recorder.log,

@@ -53,6 +53,9 @@ pub enum SqlError {
     /// A command was not claimed before its result was settled.
     #[error("command {0} was not claimed")]
     UnclaimedCommand(Id),
+    /// A deferred wake was no longer pending when its firing append ran.
+    #[error("the deferred wake is no longer pending")]
+    DeferredWakeUnavailable,
     /// An event does not fit its kind's schema.
     #[error("invalid event: {0}")]
     InvalidEvent(String),
@@ -106,6 +109,7 @@ impl From<StoreError> for SqlError {
             StoreError::AlreadyOwned => Self::AlreadyOwned,
             StoreError::EmptyCommand => Self::EmptyCommand,
             StoreError::UnclaimedCommand(id) => Self::UnclaimedCommand(id),
+            StoreError::DeferredWakeUnavailable => Self::DeferredWakeUnavailable,
             StoreError::InvalidEvent(message) => Self::InvalidEvent(message),
             StoreError::ProjectionRejected(message) => Self::ProjectionRejected(message),
             StoreError::FatalProjection(message) => Self::FatalProjection(message),
@@ -133,6 +137,7 @@ impl From<SqlError> for StoreError {
             SqlError::AlreadyOwned => Self::AlreadyOwned,
             SqlError::EmptyCommand => Self::EmptyCommand,
             SqlError::UnclaimedCommand(id) => Self::UnclaimedCommand(id),
+            SqlError::DeferredWakeUnavailable => Self::DeferredWakeUnavailable,
             SqlError::InvalidEvent(message) => Self::InvalidEvent(message),
             SqlError::ProjectionRejected(message) => Self::ProjectionRejected(message),
             SqlError::FatalProjection(message) => Self::FatalProjection(message),

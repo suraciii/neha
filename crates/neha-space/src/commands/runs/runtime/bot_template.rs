@@ -588,6 +588,13 @@ mod tests {
                     json!({}),
                 )
                 .await;
+            space
+                .plane
+                .state
+                .write()
+                .unwrap()
+                .prior_trace_taint_resolved
+                .insert(run);
             Self {
                 space,
                 owner,

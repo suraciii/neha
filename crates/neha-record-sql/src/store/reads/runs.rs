@@ -214,6 +214,46 @@ async fn load_run_actions_limited(
     Ok(actions)
 }
 
+/// Loads at most the newest `limit` actions of each named Run in one query
+/// per batch, returned in their chronological order.
+async fn load_run_actions_limited_many(
+    exec: &mut DbExec<'_>,
+    runs: &[Id],
+    limit: usize,
+) -> Result<HashMap<Id, Vec<neha_record::state::ActionView>>, StoreError> {
+    if limit == 0 || runs.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let mut actions: HashMap<Id, Vec<neha_record::state::ActionView>> = HashMap::new();
+    for chunk in batch_chunks(exec.dialect(), runs) {
+        let run_ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(ACTION_COLUMNS)
+            .push(" FROM (SELECT ")
+            .push(ACTION_COLUMNS)
+            .push(", ROW_NUMBER() OVER (PARTITION BY run_id ORDER BY step DESC, seq DESC, action_id DESC) AS action_rank FROM run_actions WHERE ")
+            .where_space()
+            .push("run_id ")
+            .in_strings(&run_ids)
+            .push(") ranked WHERE action_rank <= ")
+            .bind(limit)
+            .push(" ORDER BY step, seq, action_id");
+        for row in exec.fetch_all(q).await? {
+            let run = row
+                .get_str("run_id")?
+                .parse::<Id>()
+                .map_err(|_| corrupt("projection action Run id"))?;
+            actions
+                .entry(run)
+                .or_default()
+                .push(ActionRow::from_db_row(&row)?.into_view()?);
+        }
+    }
+    Ok(actions)
+}
+
 /// Appends an expression extracting one JSON string field from `column`.
 ///
 /// SQLite checks `json_valid` before touching JSON functions, and PostgreSQL
@@ -430,6 +470,35 @@ pub(super) async fn read_runs(
                 watermark,
             });
         }
+        RunReadRequest::Traces { runs, action_limit } => {
+            let ids = sorted_unique_ids(runs);
+            if ids.is_empty() {
+                return Ok(RunSnapshotBatch {
+                    runs: snapshots,
+                    watermark,
+                });
+            }
+            for chunk in batch_chunks(exec.dialect(), &ids) {
+                let run_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                push_run_read_select(&mut q, false);
+                q.push(" WHERE ")
+                    .where_space_of("runs")
+                    .push("run_id ")
+                    .in_strings(&run_ids);
+                for row in exec.fetch_all(q).await? {
+                    snapshots.push(RunReadRow::from_db_row(&row)?.into_snapshot()?);
+                }
+            }
+            let actions = load_run_actions_limited_many(exec, &ids, action_limit).await?;
+            for snapshot in &mut snapshots {
+                snapshot.run.actions = actions.get(&snapshot.run.id).cloned().unwrap_or_default();
+            }
+            return Ok(RunSnapshotBatch {
+                runs: snapshots,
+                watermark,
+            });
+        }
         RunReadRequest::Ids(ids) => {
             let ids = sorted_unique_ids(ids);
             for chunk in batch_chunks(exec.dialect(), &ids) {
@@ -527,62 +596,78 @@ pub(super) async fn read_runs(
             }
         }
         RunReadRequest::ConversationUserHistory(query) => {
-            if query.limit == 0 {
-                return Ok(RunSnapshotBatch {
-                    runs: Vec::new(),
-                    watermark,
-                });
-            }
-            let limit =
-                i64::try_from(query.limit).map_err(|_| corrupt("Run page limit is too large"))?;
-            let mut q = exec.sql();
-            push_run_read_select(&mut q, false);
-            q.push(" WHERE ")
-                .where_space_of("runs")
-                .push("chat_id = ")
-                .bind(query.chat)
-                .push(" AND bot_id = ")
-                .bind(query.bot);
-            if query.include_handoff_origins {
-                q.push(
-                    " AND subagent IS NULL AND quiet = 0 AND origin IN ('user', 'board_task', \
-                     'process_event', 'subagent_delivery') AND status IN (",
-                );
-            } else {
-                q.push(" AND subagent IS NULL AND origin = 'user' AND status IN (");
-            }
-            q.push(TERMINAL_RUN_STATUSES)
-                .push(") AND COALESCE(started_seq, seq) < ")
-                .bind(query.before_seq.as_i64());
-            match query.thread {
-                Some(thread) => {
-                    q.push(" AND thread_id = ").bind(thread);
-                }
-                None => {
-                    q.push(" AND thread_id IS NULL");
-                }
-            }
-            if let Some(acting) = query.acting {
-                q.push(" AND acting_id = ").bind(acting);
-            }
-            q.push(" ORDER BY COALESCE(started_seq, seq) DESC, run_id DESC LIMIT ")
-                .bind(limit);
-            for row in exec.fetch_all(q).await? {
-                snapshots.push(RunReadRow::from_db_row(&row)?.into_snapshot()?);
-            }
-            if snapshots
-                .first()
-                .is_some_and(|snapshot| snapshot.run.status == RunStatus::Failed)
-            {
-                load_run_actions(exec, &mut snapshots[..1], false).await?;
-            }
-            return Ok(RunSnapshotBatch {
-                runs: snapshots,
-                watermark,
-            });
+            return read_conversation_user_history(exec, query, watermark, true).await;
+        }
+        RunReadRequest::ConversationUserHistoryForTrace(query) => {
+            return read_conversation_user_history(exec, query, watermark, false).await;
         }
     }
     load_run_actions(exec, &mut snapshots, detail).await?;
+    Ok(RunSnapshotBatch {
+        runs: snapshots,
+        watermark,
+    })
+}
+
+/// Reads one Conversation/Thread's prior terminal Runs; the failed-Run
+/// handoff reader also loads the leading Failed Run's action-tool summaries,
+/// while the tool-trace reader leaves them to its own bounded action read.
+async fn read_conversation_user_history(
+    exec: &mut DbExec<'_>,
+    query: ConversationUserRunsQuery,
+    watermark: Seq,
+    include_failed_actions: bool,
+) -> Result<RunSnapshotBatch, StoreError> {
+    if query.limit == 0 {
+        return Ok(RunSnapshotBatch {
+            runs: Vec::new(),
+            watermark,
+        });
+    }
+    let limit = i64::try_from(query.limit).map_err(|_| corrupt("Run page limit is too large"))?;
+    let mut q = exec.sql();
+    push_run_read_select(&mut q, false);
+    q.push(" WHERE ")
+        .where_space_of("runs")
+        .push("chat_id = ")
+        .bind(query.chat)
+        .push(" AND bot_id = ")
+        .bind(query.bot);
+    if query.include_handoff_origins {
+        q.push(
+            " AND subagent IS NULL AND quiet = 0 AND origin IN ('user', 'board_task', \
+             'process_event', 'subagent_delivery') AND status IN (",
+        );
+    } else {
+        q.push(" AND subagent IS NULL AND origin = 'user' AND status IN (");
+    }
+    q.push(TERMINAL_RUN_STATUSES)
+        .push(") AND COALESCE(started_seq, seq) < ")
+        .bind(query.before_seq.as_i64());
+    match query.thread {
+        Some(thread) => {
+            q.push(" AND thread_id = ").bind(thread);
+        }
+        None => {
+            q.push(" AND thread_id IS NULL");
+        }
+    }
+    if let Some(acting) = query.acting {
+        q.push(" AND acting_id = ").bind(acting);
+    }
+    q.push(" ORDER BY COALESCE(started_seq, seq) DESC, run_id DESC LIMIT ")
+        .bind(limit);
+    let mut snapshots = Vec::new();
+    for row in exec.fetch_all(q).await? {
+        snapshots.push(RunReadRow::from_db_row(&row)?.into_snapshot()?);
+    }
+    if include_failed_actions
+        && snapshots
+            .first()
+            .is_some_and(|snapshot| snapshot.run.status == RunStatus::Failed)
+    {
+        load_run_actions(exec, &mut snapshots[..1], false).await?;
+    }
     Ok(RunSnapshotBatch {
         runs: snapshots,
         watermark,

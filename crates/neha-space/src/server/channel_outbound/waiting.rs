@@ -116,6 +116,19 @@ pub(super) struct ReadyWaiting {
     pub(super) card: PendingCard,
 }
 
+impl ReadyWaiting {
+    /// Returns the stable identifier of the card this waiting entry carries.
+    pub(super) fn key(&self) -> Id {
+        match &self.card {
+            PendingCard::Approval { approval, .. } => *approval,
+            PendingCard::Question { question, .. } => *question,
+            PendingCard::Credential { request, .. } => *request,
+            PendingCard::ControlRequest { request, .. } => *request,
+            PendingCard::SkillSave { message, .. } => *message,
+        }
+    }
+}
+
 /// SQL-loaded row for an Approval or Credential card so channel checks never
 /// read evicted Hot `State::approvals` / `State::vault_requests`.
 #[derive(Default)]
@@ -471,6 +484,170 @@ pub(super) async fn enqueue_waiting(
     let Some(payload) = waiting_payload(server, event).await else {
         return;
     };
+    enqueue_waiting_payload(server, payload, batch, escalating, None, false).await;
+}
+
+/// Re-enqueues every still-pending blocking card after a restart so a card
+/// that was held in memory (for example in the escalation window while the
+/// User looked at Neha) is not lost when the process stopped.
+///
+/// Cards already recorded as delivered for a connection are skipped, so a
+/// restart never re-sends a card the phone already holds.
+pub(super) async fn enqueue_pending_cards(
+    server: &Arc<SpaceServer>,
+    batch: &mut WaitingBatch<WaitingEntry>,
+    escalating: &mut WaitingBatch<WaitingEntry>,
+) {
+    if server.channels.ensure_loaded().await.is_err() {
+        return;
+    }
+    let connections = server.channels.connections();
+    if connections.is_empty() {
+        return;
+    }
+    let mut delivered: HashMap<Id, Vec<DeliveredCard>> = HashMap::new();
+    for connection in &connections {
+        delivered.insert(
+            connection.id,
+            server
+                .channels
+                .delivered_cards_persisted(connection.id)
+                .await,
+        );
+    }
+    let approvals = server.store.reader().pending_approvals(None, false).await;
+    let requests = server
+        .store
+        .reader()
+        .pending_vault_requests(None, None, false)
+        .await;
+    let mut payloads: Vec<WaitingPayload> = Vec::new();
+    {
+        let Ok(state) = server.state.read() else {
+            return;
+        };
+        let run_thread = |run: Id| -> Option<Id> {
+            state
+                .runs
+                .get(&run)
+                .and_then(|view| state.run_thread_id(view))
+        };
+        if let Ok(approvals) = approvals {
+            for view in approvals {
+                let lasting_scope = if view.outgoing_draft.is_none() {
+                    lasting_scope_display_for_view(&view)
+                } else {
+                    None
+                };
+                payloads.push(WaitingPayload {
+                    run: view.run,
+                    chat: view.chat,
+                    thread: run_thread(view.run),
+                    bot: view.bot,
+                    acting: view.acting,
+                    source: String::new(),
+                    card: PendingCard::Approval {
+                        approval: view.approval,
+                        tool: view.tool,
+                        summary: view.summary,
+                        cwd: view.cwd,
+                        cautions: view.cautions,
+                        lasting_scope,
+                        outgoing_draft: view.outgoing_draft.map(Box::new),
+                    },
+                });
+            }
+        }
+        if let Ok(requests) = requests {
+            for view in requests {
+                payloads.push(WaitingPayload {
+                    run: view.run,
+                    chat: view.chat,
+                    thread: run_thread(view.run),
+                    bot: view.bot,
+                    acting: view.acting,
+                    source: String::new(),
+                    card: PendingCard::Credential {
+                        request: view.request,
+                        label: view.label,
+                        purpose: view.purpose,
+                    },
+                });
+            }
+        }
+        let questions: Vec<_> = state
+            .questions
+            .values()
+            .filter(|view| {
+                view.pending()
+                    && state.runs.get(&view.run).is_some_and(|run| {
+                        run.status == RunStatus::Waiting && run.question == Some(view.question)
+                    })
+            })
+            .cloned()
+            .collect();
+        for view in questions {
+            payloads.push(WaitingPayload {
+                run: view.run,
+                chat: view.chat,
+                thread: run_thread(view.run),
+                bot: view.bot,
+                acting: view.acting,
+                source: String::new(),
+                card: PendingCard::Question {
+                    question: view.question,
+                    text: view.input.text,
+                    options: view.input.options.unwrap_or_default(),
+                    multi: view.input.multi.unwrap_or(false),
+                    fields: view.input.fields.unwrap_or_default(),
+                    detail: view.input.detail,
+                },
+            });
+        }
+        let takeovers: Vec<_> = state
+            .runs
+            .values()
+            .filter_map(|run| {
+                if run.status != RunStatus::Waiting || run.quiet || run.subagent.is_some() {
+                    return None;
+                }
+                let wait = run.waiting.as_ref()?;
+                if !control_request_wait_pending(wait) {
+                    return None;
+                }
+                Some((
+                    run.clone(),
+                    wait.request?,
+                    wait.text.clone().unwrap_or_default(),
+                    state.run_thread_id(run),
+                ))
+            })
+            .collect();
+        for (run, request, text, thread) in takeovers {
+            payloads.push(WaitingPayload {
+                run: run.id,
+                chat: run.chat,
+                thread,
+                bot: run.bot,
+                acting: run.acting,
+                source: String::new(),
+                card: PendingCard::ControlRequest { request, text },
+            });
+        }
+    }
+    for payload in payloads {
+        enqueue_waiting_payload(server, payload, batch, escalating, Some(&delivered), true).await;
+    }
+}
+
+async fn enqueue_waiting_payload(
+    server: &Arc<SpaceServer>,
+    mut payload: WaitingPayload,
+    batch: &mut WaitingBatch<WaitingEntry>,
+    escalating: &mut WaitingBatch<WaitingEntry>,
+    delivered: Option<&HashMap<Id, Vec<DeliveredCard>>>,
+    startup_scan: bool,
+) {
     let facts = load_card_facts(server, payload.chat, &payload.card).await;
     let recipients = {
         let Ok(state) = server.state.read() else {
@@ -482,8 +659,9 @@ pub(super) async fn enqueue_waiting(
         return;
     }
     let source = container_source(server, payload.chat, payload.run, payload.bot).await;
-    let payload = WaitingPayload { source, ..payload };
+    payload.source = source;
     let key = payload.key();
+    let delivered_card = delivered_card_for_payload(&payload);
     let now = now_micros();
     let origin = if server
         .state
@@ -504,6 +682,13 @@ pub(super) async fn enqueue_waiting(
         if !recipients.contains(&connection.user_id) {
             continue;
         }
+        if let (Some(delivered), Some(card)) = (delivered, delivered_card.as_ref())
+            && delivered
+                .get(&connection.id)
+                .is_some_and(|cards| cards.contains(card))
+        {
+            continue;
+        }
         let user = connection.user_id;
         let started_here = origin == Some(connection.id);
         let route = waiting_route(
@@ -511,6 +696,7 @@ pub(super) async fn enqueue_waiting(
             server.presence.is_run_ui_interacted(payload.run),
             waiting_presence_viewing(&server.presence, user, payload.chat, payload.thread),
             server.presence.has_active_lease(user),
+            startup_scan,
         );
         let entry = WaitingEntry {
             user,
@@ -536,6 +722,30 @@ pub(super) async fn enqueue_waiting(
     }
 }
 
+/// Maps one pending payload to the delivered-card registry key, or `None` when
+/// the card has no registry row (a Skill draft).
+fn delivered_card_for_payload(payload: &WaitingPayload) -> Option<DeliveredCard> {
+    Some(match &payload.card {
+        PendingCard::Approval { approval, .. } => DeliveredCard {
+            kind: DeliveredCardKind::Approval,
+            id: *approval,
+        },
+        PendingCard::Question { question, .. } => DeliveredCard {
+            kind: DeliveredCardKind::Question,
+            id: *question,
+        },
+        PendingCard::Credential { request, .. } => DeliveredCard {
+            kind: DeliveredCardKind::Vault,
+            id: *request,
+        },
+        PendingCard::ControlRequest { request, .. } => DeliveredCard {
+            kind: DeliveredCardKind::ControlRequest,
+            id: *request,
+        },
+        PendingCard::SkillSave { .. } => return None,
+    })
+}
+
 /// Where one waiting card goes for one connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WaitingRoute {
@@ -555,12 +765,17 @@ pub(super) enum WaitingRoute {
 /// `origin` is whether this connection started the Run, `taken_over` whether
 /// the User already answered it in a Neha client, `viewing` whether the User
 /// looks at the card's Conversation in Neha right now, and `active_lease`
-/// whether the User holds any fresh lease, focused or not.
+/// whether the User holds any fresh lease, focused or not. `startup_scan`
+/// marks a card re-enqueued from the Record at startup: a cold Presence cannot
+/// tell an absent desktop from one whose WebSocket has not reconnected yet, so
+/// a non-origin startup card enters the escalation window instead of the
+/// four-second batch.
 pub(super) fn waiting_route(
     origin: bool,
     taken_over: bool,
     viewing: bool,
     active_lease: bool,
+    startup_scan: bool,
 ) -> WaitingRoute {
     if origin {
         // A Run the channel started answers there unless the User already
@@ -575,7 +790,7 @@ pub(super) fn waiting_route(
         // already on the screen they are watching.
         return WaitingRoute::Suppressed;
     }
-    if active_lease {
+    if active_lease || startup_scan {
         return WaitingRoute::Escalating;
     }
     WaitingRoute::Immediate
@@ -797,7 +1012,7 @@ async fn deliver_waiting_connection_mode(
                     let (kind, summary) = missed_waiting_summary(&entry, locale);
                     server
                         .channels
-                        .record_missed_notice(connection.id, kind, summary)
+                        .record_missed_notice_for_card(connection.id, entry.key(), kind, summary)
                         .await;
                 }
                 tracing::debug!(

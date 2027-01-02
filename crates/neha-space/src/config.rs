@@ -219,9 +219,9 @@ pub fn default_space_quota_from_env() -> Result<Option<u32>, ConfigError> {
 }
 
 pub use neha_record::config::{
-    COMMAND_TTL_DAYS, DEFAULT_EVENT_RETENTION_DAYS, DEFAULT_WORKSPACE_ARCHIVE_IDLE_DAYS,
-    EVENT_RETENTION_MIN_EVENTS, EventRetentionPolicy, MAX_EVENT_RETENTION_DAYS,
-    MAX_WORKSPACE_ARCHIVE_IDLE_DAYS, WorkspaceArchivePolicy,
+    CHANNEL_INBOUND_TTL_DAYS, COMMAND_TTL_DAYS, DEFAULT_EVENT_RETENTION_DAYS,
+    DEFAULT_WORKSPACE_ARCHIVE_IDLE_DAYS, EVENT_RETENTION_MIN_EVENTS, EventRetentionPolicy,
+    MAX_EVENT_RETENTION_DAYS, MAX_WORKSPACE_ARCHIVE_IDLE_DAYS, WorkspaceArchivePolicy,
 };
 
 /// Reads the `events` retention policy from `NEHA_EVENT_RETENTION_DAYS`.

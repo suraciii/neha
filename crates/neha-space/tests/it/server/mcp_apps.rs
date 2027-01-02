@@ -435,7 +435,10 @@ async fn an_mcp_app_tool_records_its_card_and_html() {
         assert_eq!(history[0]["role"], "system");
         assert_eq!(history[1]["content"], "search");
         assert_eq!(history[2]["role"], "assistant");
-        assert_eq!(history[2]["tool_calls"][0]["function"]["name"], "search");
+        assert_eq!(
+            history[2]["tool_calls"][0]["function"]["name"], "mcp__docs__search",
+            "replayed MCP calls use the model-side qualified tool name"
+        );
         assert_eq!(history[3]["role"], "tool");
         assert!(
             history[3]["content"]

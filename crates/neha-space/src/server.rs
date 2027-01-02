@@ -220,6 +220,9 @@ pub struct SpaceServer {
     /// Whether the channel outbound loop has drained its buffers (or never
     /// started), so a graceful stop waits for it before aborting tasks.
     outbound_flushed: tokio::sync::watch::Sender<bool>,
+    /// Whether the Web Push follower has flushed its storm windows (or never
+    /// started), so a graceful stop waits for it before aborting tasks.
+    push_flushed: tokio::sync::watch::Sender<bool>,
     pub(crate) tool_timeout: Duration,
     /// Counts `ResponseStarted` events observed by the native voice Talker so
     /// barge-in tests can synchronize after `response.created`.
@@ -933,6 +936,8 @@ pub mod test_support {
         prepare_start_from_env_lookup, start_with_clock, start_with_external_origin,
         start_with_loopback_push, start_with_options_for_test, start_with_tool_timeout,
     };
+
+    pub mod channel_mock;
 
     /// Starts a disposable test Space using fast SQLite durability and fast
     /// master-key creation.

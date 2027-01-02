@@ -3154,7 +3154,8 @@ async fn channel_delivered_cards_missed_notices_and_user_locales_round_trip<F: C
             .is_empty()
     );
 
-    // 2. Missed notices stay bounded at max_per_connection and clear atomically on take.
+    // 2. Missed notices stay bounded at max_per_connection and are removed by
+    //    id only after a successful send.
     for index in 0..25_i64 {
         fixture
             .store
@@ -3171,22 +3172,57 @@ async fn channel_delivered_cards_missed_notices_and_user_locales_round_trip<F: C
             .await
             .unwrap();
     }
-    let taken = fixture
+    let listed = fixture.store.channel_missed_notices(conn.id).await.unwrap();
+    assert_eq!(listed.len(), 20, "bounded to newest 20 missed notices");
+    assert_eq!(listed[0].summary, "Task #5");
+    assert_eq!(listed[19].summary, "Task #24");
+    // Reading alone never removes the notices.
+    assert_eq!(
+        fixture
+            .store
+            .channel_missed_notices(conn.id)
+            .await
+            .unwrap()
+            .len(),
+        20
+    );
+    // A concurrent append survives while the listed ids are deleted.
+    let concurrent = Id::new();
+    fixture
         .store
-        .take_channel_missed_notices(conn.id)
+        .append_channel_missed_notice(
+            crate::store::StoredChannelMissedNotice {
+                id: concurrent,
+                connection_id: conn.id,
+                kind: "result".to_owned(),
+                summary: "Task #25".to_owned(),
+                created_at: 1_025,
+            },
+            20,
+        )
         .await
         .unwrap();
-    assert_eq!(taken.len(), 20, "bounded to newest 20 missed notices");
-    assert_eq!(taken[0].summary, "Task #5");
-    assert_eq!(taken[19].summary, "Task #24");
+    fixture
+        .store
+        .delete_channel_missed_notices(conn.id, listed.iter().map(|row| row.id).collect())
+        .await
+        .unwrap();
+    let remaining = fixture.store.channel_missed_notices(conn.id).await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, concurrent);
+    fixture
+        .store
+        .delete_channel_missed_notices(conn.id, vec![concurrent])
+        .await
+        .unwrap();
     assert!(
         fixture
             .store
-            .take_channel_missed_notices(conn.id)
+            .channel_missed_notices(conn.id)
             .await
             .unwrap()
             .is_empty(),
-        "second take is empty after atomic clear"
+        "deleted notices are gone"
     );
 
     // 3. Disconnecting a user removes lingering delivered cards and missed notices.
@@ -3232,7 +3268,7 @@ async fn channel_delivered_cards_missed_notices_and_user_locales_round_trip<F: C
     assert!(
         fixture
             .store
-            .take_channel_missed_notices(conn.id)
+            .channel_missed_notices(conn.id)
             .await
             .unwrap()
             .is_empty()
@@ -17080,6 +17116,31 @@ async fn conversation_user_runs_and_run_input_messages<F: ContractFixture>() {
         with_handoffs.runs[0].action_tools[0].path.as_deref(),
         Some("/ws/board.md")
     );
+    let trace_runs = reader
+        .conversation_user_trace_runs(ConversationUserRunsQuery {
+            chat: group,
+            bot,
+            thread: Some(root_msg),
+            acting: None,
+            before_seq: handoff_max_seq,
+            limit: 10,
+            include_handoff_origins: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        trace_runs.runs.iter().map(|s| s.run.id).collect::<Vec<_>>(),
+        with_handoffs
+            .runs
+            .iter()
+            .map(|s| s.run.id)
+            .collect::<Vec<_>>(),
+        "the trace reader returns the same Runs"
+    );
+    assert!(
+        trace_runs.runs.iter().all(|s| s.action_tools.is_empty()),
+        "the trace reader skips the failed-Run handoff action summaries"
+    );
 
     // `RunInputMessages` returns both answered Question messages and steered
     // messages across multiple Runs in one read, ignoring skipped Questions and
@@ -17126,6 +17187,182 @@ async fn conversation_user_runs_and_run_input_messages<F: ContractFixture>() {
 
 /// The canonical tables hydrated at `last_seq` must reproduce the live Hot
 /// `State` after planned writes, without replaying `events`.
+async fn run_traces_batch_bounds_each_partition_and_keeps_order<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let first_message = Id::new();
+    let second_message = Id::new();
+    let first_run = Id::new();
+    let second_run = Id::new();
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/ws",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": first_message, "chat": chat, "text": "first"}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": second_message, "chat": chat, "text": "second"}),
+        ),
+    ];
+    for (run, message, tool) in [
+        (first_run, first_message, "read_file"),
+        (second_run, second_message, "shell"),
+    ] {
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": message,
+                }),
+            )
+            .acting(owner),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": message,
+                }),
+            )
+            .acting(owner),
+        );
+        for step in 1..=4u32 {
+            let action = Id::new();
+            drafts.push(
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": step,
+                        "action": action,
+                        "tool": tool,
+                        "arguments": {"path": format!("/ws/{step}.txt")},
+                    }),
+                )
+                .acting(owner),
+            );
+            drafts.push(
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": step,
+                        "action": action,
+                        "tool": tool,
+                        "status": "succeeded",
+                        "output": format!("output-{step}"),
+                    }),
+                )
+                .acting(owner),
+            );
+        }
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "status": "succeeded",
+                    "reply": null,
+                    "usage": null,
+                    "error": null,
+                }),
+            )
+            .acting(owner),
+        );
+    }
+    fixture
+        .store
+        .append(AppendRequest::new(Id::new(), "run-traces:setup", drafts))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+
+    let reader = fixture.store.reader();
+    assert!(
+        reader.run_traces(&[], 2).await.unwrap().runs.is_empty(),
+        "an empty Run slice reads nothing"
+    );
+    let traces = reader
+        .run_traces(&[first_run, Id::new(), second_run], 2)
+        .await
+        .unwrap();
+    assert_eq!(traces.runs.len(), 2, "unknown Run ids are ignored");
+    for (run, tool) in [(first_run, "read_file"), (second_run, "shell")] {
+        let trace = traces
+            .runs
+            .iter()
+            .find(|snapshot| snapshot.run.id == run)
+            .expect("the Run trace");
+        assert_eq!(
+            trace
+                .run
+                .actions
+                .iter()
+                .map(|action| action.step)
+                .collect::<Vec<_>>(),
+            vec![3, 4],
+            "each Run keeps only its newest action_limit actions in ascending order"
+        );
+        assert!(
+            trace.run.actions.iter().all(|action| action.tool == tool),
+            "the partition keeps each Run's actions separate"
+        );
+        assert!(
+            trace.run.steps.is_empty() && trace.run.plan.is_empty(),
+            "the batch trace read returns the Run summary columns"
+        );
+    }
+}
+
 async fn hydrate_matches_live_state_after_writes<F: ContractFixture>() {
     let fixture = F::open().await;
     let projected = crate::store::ProjectedStore::open_with_clock(
@@ -17609,6 +17846,293 @@ async fn deferred_wakes_round_trip_claim_cancel_and_cascade_deletes<F: ContractF
     assert_eq!(wakes.earliest_deferred_wake_due_at().await.unwrap(), None);
 }
 
+async fn follower_cursors_round_trip_forward_only_and_isolate_spaces<F: ContractFixture>() {
+    let (first, second) = F::open_pair().await;
+    let push = first.store.follower_cursor("push").await.unwrap();
+    assert_eq!(push, None);
+    assert_eq!(
+        first
+            .store
+            .follower_cursor("channel_outbound")
+            .await
+            .unwrap(),
+        None
+    );
+
+    first
+        .store
+        .set_follower_cursor("push", Seq::from_i64(7).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.follower_cursor("push").await.unwrap(),
+        Some(Seq::from_i64(7).unwrap())
+    );
+    assert_eq!(
+        first
+            .store
+            .follower_cursor("channel_outbound")
+            .await
+            .unwrap(),
+        None,
+        "followers keep independent cursors"
+    );
+    first
+        .store
+        .set_follower_cursor("channel_outbound", Seq::from_i64(3).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        first
+            .store
+            .follower_cursor("channel_outbound")
+            .await
+            .unwrap(),
+        Some(Seq::from_i64(3).unwrap())
+    );
+
+    // A stale writer can never move the persisted cursor backwards.
+    first
+        .store
+        .set_follower_cursor("push", Seq::from_i64(2).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.follower_cursor("push").await.unwrap(),
+        Some(Seq::from_i64(7).unwrap())
+    );
+    first
+        .store
+        .set_follower_cursor("push", Seq::from_i64(9).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.follower_cursor("push").await.unwrap(),
+        Some(Seq::from_i64(9).unwrap())
+    );
+    // Multi-digit cursors compare numerically, not as text.
+    first
+        .store
+        .set_follower_cursor("push", Seq::from_i64(10).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.follower_cursor("push").await.unwrap(),
+        Some(Seq::from_i64(10).unwrap())
+    );
+    first
+        .store
+        .set_follower_cursor("push", Seq::from_i64(9).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.follower_cursor("push").await.unwrap(),
+        Some(Seq::from_i64(10).unwrap()),
+        "a stale multi-digit writer cannot rewind 10 to 9"
+    );
+
+    // Another Space never reads this Space's follower cursor.
+    assert_eq!(second.store.follower_cursor("push").await.unwrap(), None);
+}
+
+async fn channel_inbound_receipts_prune_after_ttl<F: ContractFixture>() {
+    let (fixture, other) = F::open_pair().await;
+    let conn = channel_connection(Id::new(), "weixin");
+    fixture
+        .store
+        .save_channel_connection(conn.clone())
+        .await
+        .unwrap();
+    let other_conn = channel_connection(Id::new(), "weixin");
+    other
+        .store
+        .save_channel_connection(other_conn.clone())
+        .await
+        .unwrap();
+    let now = Timestamp::from_microseconds(10_000_000_000_000).unwrap();
+    let day_us = 86_400_000_000_i64;
+    let old = now.as_microseconds() - 8 * day_us;
+    let fresh = now.as_microseconds() - 6 * day_us;
+    fixture
+        .store
+        .mark_channel_inbound(conn.id, "old".to_owned(), "routed".to_owned(), old)
+        .await
+        .unwrap();
+    fixture
+        .store
+        .mark_channel_inbound(conn.id, "fresh".to_owned(), "routed".to_owned(), fresh)
+        .await
+        .unwrap();
+    other
+        .store
+        .mark_channel_inbound(other_conn.id, "old".to_owned(), "routed".to_owned(), old)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .prune_expired_channel_inbound(0, now)
+            .await
+            .unwrap(),
+        0,
+        "zero TTL disables pruning"
+    );
+    assert!(
+        fixture
+            .store
+            .channel_inbound_seen(conn.id, "old".to_owned())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .prune_expired_channel_inbound(7, now)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(
+        !fixture
+            .store
+            .channel_inbound_seen(conn.id, "old".to_owned())
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .store
+            .channel_inbound_seen(conn.id, "fresh".to_owned())
+            .await
+            .unwrap()
+    );
+    assert!(
+        other
+            .store
+            .channel_inbound_seen(other_conn.id, "old".to_owned())
+            .await
+            .unwrap(),
+        "another Space's receipts are untouched"
+    );
+}
+
+async fn deferred_wake_claim_commits_with_run_queued_atomically<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let bot = Id::new();
+    let chat = Id::new();
+    let user = Id::new();
+    let origin_run = Id::new();
+    let origin_message = Id::new();
+    let due = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+    let now = Timestamp::from_microseconds(1_700_000_060_000_000).unwrap();
+    fixture
+        .store
+        .upsert_deferred_wake(DeferredWakeRow {
+            bot_id: bot,
+            chat_id: chat,
+            thread_id: None,
+            acting_user_id: user,
+            origin_run_id: origin_run,
+            origin_message_id: origin_message,
+            origin_automation_id: None,
+            origin_attended: true,
+            externally_tainted: false,
+            reason: "check later".to_owned(),
+            due_at: Some(due),
+            consecutive_wakes: 0,
+            status: DeferredWakeStatus::Pending,
+            created_at: now,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+    let queued = |run: Id, command: Id| {
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": command,
+                "message": origin_message,
+            }),
+        )
+        .acting(user)
+    };
+    let claim = crate::store::DeferredWakeClaim {
+        bot,
+        chat,
+        thread: None,
+        expected_due_at: due,
+        now,
+    };
+    let before = fixture.store.last_seq().await.unwrap();
+    let command = Id::new();
+    fixture
+        .store
+        .refuse_next_append_before_commit_for_test("wake:atomic");
+    let refused = fixture
+        .store
+        .append(
+            AppendRequest::new(command, "wake:atomic", vec![queued(Id::new(), command)])
+                .with_deferred_wake_claim(claim.clone()),
+        )
+        .await;
+    assert!(matches!(
+        refused,
+        Err(StoreError::Corrupt(_) | StoreError::Database(_))
+    ));
+    assert_eq!(fixture.store.last_seq().await.unwrap(), before);
+    let still_pending = fixture
+        .store
+        .deferred_wake(bot, chat, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(still_pending.status, DeferredWakeStatus::Pending);
+    assert_eq!(still_pending.due_at, Some(due));
+    assert_eq!(still_pending.consecutive_wakes, 0);
+
+    // The same transaction commits both the claim and the RunQueued event.
+    fixture
+        .store
+        .append(
+            AppendRequest::new(command, "wake:atomic", vec![queued(Id::new(), command)])
+                .with_deferred_wake_claim(claim.clone()),
+        )
+        .await
+        .unwrap();
+    let fired = fixture
+        .store
+        .deferred_wake(bot, chat, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fired.status, DeferredWakeStatus::Fired);
+    assert_eq!(fired.due_at, None);
+    assert_eq!(fired.consecutive_wakes, 1);
+
+    // A second claim after the wake fired fails and writes no event.
+    let after = fixture.store.last_seq().await.unwrap();
+    let duplicate = fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "wake:duplicate",
+                vec![queued(Id::new(), Id::new())],
+            )
+            .with_deferred_wake_claim(claim),
+        )
+        .await;
+    assert!(matches!(
+        duplicate,
+        Err(StoreError::DeferredWakeUnavailable)
+    ));
+    assert_eq!(fixture.store.last_seq().await.unwrap(), after);
+}
+
 macro_rules! contract_tests {
     ($module:ident, $fixture:ty) => {
         mod $module {
@@ -17783,12 +18307,17 @@ macro_rules! contract_tests {
             contract_case!(outcome_pages_chunk_groups_past_the_sqlite_in_chunk_bound);
 
             contract_case!(conversation_user_runs_and_run_input_messages);
+            contract_case!(run_traces_batch_bounds_each_partition_and_keeps_order);
 
             contract_case!(
                 in_progress_tasks_for_groups_filters_strictly_to_claimed_and_in_progress
             );
 
             contract_case!(deferred_wakes_round_trip_claim_cancel_and_cascade_deletes);
+
+            contract_case!(follower_cursors_round_trip_forward_only_and_isolate_spaces);
+            contract_case!(channel_inbound_receipts_prune_after_ttl);
+            contract_case!(deferred_wake_claim_commits_with_run_queued_atomically);
         }
     };
 }

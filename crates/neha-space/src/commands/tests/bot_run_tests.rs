@@ -6771,6 +6771,13 @@ mod taint {
             ))
             .await
             .unwrap();
+        space
+            .plane
+            .state
+            .write()
+            .unwrap()
+            .prior_trace_taint_resolved
+            .insert(clean_parent);
         assert!(
             !run_tainted(space.plane.store.as_ref(), &space.state, turn1).await,
             "a Subagent spawned by a clean live parent stays clean"
@@ -7276,6 +7283,1193 @@ mod taint {
         );
         assert!(
             run_external_tainted_with(&space.plane.store.reader(), &replayed, legacy_child).await
+        );
+    }
+
+    #[tokio::test]
+    async fn prior_trace_taint_survives_self_compaction_and_restart() {
+        use crate::commands::fixtures::TestSpace;
+        use neha::record::{Author, EventDraft, EventKind};
+
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let first_message = Id::new();
+        let second_message = Id::new();
+        let first_reply = Id::new();
+        let prior_run = Id::new();
+        let current_run = Id::new();
+        let action = Id::new();
+        space
+            .record(
+                Id::new(),
+                "b1-compaction-setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/ws",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": first_message, "chat": chat, "text": "first"}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        space
+            .record(
+                Id::new(),
+                "b1-compaction-prior",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": first_message,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": first_message,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "step": 1,
+                            "action": action,
+                            "tool": "web_fetch",
+                            "arguments": {"url": "https://example.invalid/page"},
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "step": 1,
+                            "action": action,
+                            "tool": "web_fetch",
+                            "status": "succeeded",
+                            "output": "external page text",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "message": first_reply,
+                            "chat": chat,
+                            "run": prior_run,
+                            "text": "first done",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "status": "succeeded",
+                            "reply": first_reply,
+                            "usage": null,
+                            "error": null,
+                            "tainted": true,
+                            "external_taint": true,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": second_message, "chat": chat, "text": "second"}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        space
+            .record(
+                Id::new(),
+                "b1-compaction-current",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": current_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": second_message,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": current_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": second_message,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+
+        let snapshot = {
+            let (snapshot, _guard) = neha_bot::run::load_history_snapshot(
+                space.plane.store.as_ref(),
+                &space.state,
+                current_run,
+            )
+            .await
+            .expect("the pre-compaction snapshot loads");
+            snapshot
+        };
+        let traces =
+            neha_bot::run::load_prior_tool_traces(space.plane.store.backend(), &snapshot).await;
+        assert_eq!(
+            traces.iter().map(|trace| trace.run.id).collect::<Vec<_>>(),
+            vec![prior_run],
+            "the current Run inherits the dirty prior trace"
+        );
+        let inherited = neha_bot::run::prior_trace_taint(&traces);
+        assert!(inherited.tainted && inherited.external);
+        neha_bot::run::inherit_run_taint(&space.state, current_run, inherited);
+        assert_eq!(
+            space.state.read().unwrap().runs[&current_run].external_taint,
+            Some(true)
+        );
+
+        let first_reply_seq = space
+            .plane
+            .store
+            .reader()
+            .message_by_id(first_reply)
+            .await
+            .unwrap()
+            .expect("the prior reply Message")
+            .seq;
+        space
+            .record(
+                Id::new(),
+                "b1-compaction-self",
+                vec![
+                    EventDraft::new(
+                        EventKind::ChatCompacted,
+                        Author::Bot(bot),
+                        json!({
+                            "chat": chat,
+                            "bot": bot,
+                            "up_to_seq": first_reply_seq,
+                            "summary": "the prior trace is now summarized",
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        let after = {
+            let (snapshot, _guard) = neha_bot::run::load_history_snapshot(
+                space.plane.store.as_ref(),
+                &space.state,
+                current_run,
+            )
+            .await
+            .expect("the post-compaction snapshot loads");
+            snapshot
+        };
+        assert!(
+            neha_bot::run::load_prior_tool_traces(space.plane.store.backend(), &after)
+                .await
+                .is_empty(),
+            "the Run's own compaction hides the prior trace from prompt replay"
+        );
+
+        // Simulate a restart: replay the record into a fresh projection. The
+        // inherited Hot flag is gone, and only the record remains.
+        let mut replayed = neha_record::state::ReplayState::default();
+        space
+            .plane
+            .store
+            .backend()
+            .replay(&mut replayed)
+            .await
+            .unwrap();
+        assert_eq!(
+            replayed.runs[&current_run].external_taint, None,
+            "the volatile inherited flag does not survive the restart"
+        );
+        let taint = neha_record::state::taint::run_taint_with(
+            &space.plane.store.reader(),
+            &replayed,
+            current_run,
+        )
+        .await;
+        assert!(
+            taint.tainted && taint.external,
+            "the restarted Run still derives the dirty prior trace across its own compaction"
+        );
+
+        // The live path re-derives and caches the answer, keeping the silent
+        // note flush closed.
+        *space.state.write().unwrap() = replayed.hot;
+        let taint = neha_bot::run::auto_review::run_taint(
+            space.plane.store.as_ref(),
+            &space.state,
+            current_run,
+        )
+        .await;
+        assert!(taint.tainted && taint.external);
+        let run = space.state.read().unwrap().runs[&current_run].clone();
+        let allow_note_flush = !taint.tainted
+            && neha_bot::memory::run_may_mutate_memory(run.origin, run.origin_attended);
+        assert!(
+            !allow_note_flush,
+            "the silent note flush stays closed after restart and self-compaction"
+        );
+        assert!(
+            space
+                .state
+                .read()
+                .unwrap()
+                .prior_trace_taint_resolved
+                .contains(&current_run),
+            "the derived answer is cached in Hot state"
+        );
+    }
+
+    #[tokio::test]
+    async fn inherited_taint_survives_waiting_restart_for_approval_and_end() {
+        use crate::commands::fixtures::TestSpace;
+        use neha::record::{Author, EventDraft, EventKind};
+
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let first_message = Id::new();
+        let second_message = Id::new();
+        let first_reply = Id::new();
+        let prior_run = Id::new();
+        let current_run = Id::new();
+        let prior_action = Id::new();
+        let approval = Id::new();
+        let approval_action = Id::new();
+        space
+            .record(
+                Id::new(),
+                "b1-waiting-setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/ws",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": first_message, "chat": chat, "text": "first"}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        space
+            .record(
+                Id::new(),
+                "b1-waiting-prior",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": first_message,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": first_message,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "step": 1,
+                            "action": prior_action,
+                            "tool": "web_fetch",
+                            "arguments": {"url": "https://example.invalid/page"},
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "step": 1,
+                            "action": prior_action,
+                            "tool": "web_fetch",
+                            "status": "succeeded",
+                            "output": "external page text",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "message": first_reply,
+                            "chat": chat,
+                            "run": prior_run,
+                            "text": "first done",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "status": "succeeded",
+                            "reply": first_reply,
+                            "usage": null,
+                            "error": null,
+                            "tainted": true,
+                            "external_taint": true,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": second_message, "chat": chat, "text": "second"}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        space
+            .record(
+                Id::new(),
+                "b1-waiting-current",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": current_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": second_message,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": current_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": second_message,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        let snapshot = {
+            let (snapshot, _guard) = neha_bot::run::load_history_snapshot(
+                space.plane.store.as_ref(),
+                &space.state,
+                current_run,
+            )
+            .await
+            .expect("the waiting snapshot loads");
+            snapshot
+        };
+        let traces =
+            neha_bot::run::load_prior_tool_traces(space.plane.store.backend(), &snapshot).await;
+        neha_bot::run::inherit_run_taint(
+            &space.state,
+            current_run,
+            neha_bot::run::prior_trace_taint(&traces),
+        );
+        assert_eq!(
+            space.state.read().unwrap().runs[&current_run].external_taint,
+            Some(true),
+            "the current Run inherited the prior trace's external taint"
+        );
+        space
+            .record(
+                Id::new(),
+                "b1-waiting-approval",
+                vec![
+                    EventDraft::new(
+                        EventKind::ApprovalRequested,
+                        Author::Bot(bot),
+                        json!({
+                            "approval": approval,
+                            "run": current_run,
+                            "bot": bot,
+                            "computer": computer,
+                            "chat": chat,
+                            "acting": owner,
+                            "action": approval_action,
+                            "index": 0,
+                            "step": 1,
+                            "call": "call-1",
+                            "tool": "read_file",
+                            "arguments": {"path": "/tmp/x"},
+                            "summary": "read_file: /tmp/x",
+                            "reason": "review",
+                            "rule": null,
+                            "lasting_scope": null,
+                            "cautions": [],
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        assert_eq!(
+            space.state.read().unwrap().runs[&current_run].status,
+            neha_record::state::RunStatus::Waiting
+        );
+
+        // Simulate a restart before prepare_resume runs.
+        let mut replayed = neha_record::state::ReplayState::default();
+        space
+            .plane
+            .store
+            .backend()
+            .replay(&mut replayed)
+            .await
+            .unwrap();
+        let waiting_run = replayed.runs[&current_run].clone();
+        assert_eq!(waiting_run.status, neha_record::state::RunStatus::Waiting);
+        assert_eq!(
+            waiting_run.external_taint, None,
+            "the restart lost the volatile inherited external flag"
+        );
+        let approval_view = replayed
+            .cold()
+            .approvals_iter()
+            .find(|view| view.approval == approval)
+            .cloned()
+            .expect("the waiting approval card");
+        let visible = replayed.approval_for_viewer(&approval_view, owner);
+        assert_eq!(
+            visible.review_context,
+            Some(neha_record::state::ApprovalReviewContext::ExternalContent),
+            "the approval card still warns about external content after restart"
+        );
+
+        // A synchronous stop cannot prove the Run clean, so its end does not
+        // persist a clean flag.
+        let stopped = neha_bot::run::drafts::stop_run_drafts_with_cause(
+            &replayed,
+            &waiting_run,
+            Some(&approval_view),
+            None,
+        );
+        let stopped_end = stopped
+            .iter()
+            .find(|draft| draft.kind == EventKind::RunFinished)
+            .expect("the stop writes RunFinished");
+        assert_ne!(stopped_end.data["tainted"], json!(false));
+        assert_ne!(stopped_end.data["external_taint"], json!(false));
+
+        // The async rejection path resolves the taint from the record and
+        // persists the dirty levels.
+        *space.state.write().unwrap() = replayed.hot;
+        let events = neha_bot::run::fail_run_locked(
+            space.plane.store.as_ref(),
+            &space.state,
+            &waiting_run,
+            "You denied the action, so I stopped.",
+            "You denied the action, so I stopped.",
+        )
+        .await
+        .expect("the rejection records its end");
+        let finished = events
+            .iter()
+            .find(|event| event.kind == EventKind::RunFinished)
+            .expect("the rejection writes RunFinished");
+        assert_eq!(finished.data["tainted"], json!(true));
+        assert_eq!(finished.data["external_taint"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn a_clean_run_stays_clean_after_restart_and_persists_clean_flags() {
+        use crate::commands::fixtures::TestSpace;
+        use neha::record::{Author, EventDraft, EventKind};
+
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let first_message = Id::new();
+        let second_message = Id::new();
+        let first_reply = Id::new();
+        let prior_run = Id::new();
+        let current_run = Id::new();
+        let action = Id::new();
+        space
+            .record(
+                Id::new(),
+                "clean-restart-setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/ws",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": first_message, "chat": chat, "text": "first"}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        space
+            .record(
+                Id::new(),
+                "clean-restart-prior",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": first_message,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": first_message,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "step": 1,
+                            "action": action,
+                            "tool": "list_memories",
+                            "arguments": {},
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "step": 1,
+                            "action": action,
+                            "tool": "list_memories",
+                            "status": "succeeded",
+                            "output": "[]",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "message": first_reply,
+                            "chat": chat,
+                            "run": prior_run,
+                            "text": "first done",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "status": "succeeded",
+                            "reply": first_reply,
+                            "usage": null,
+                            "error": null,
+                            "tainted": false,
+                            "external_taint": false,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": second_message, "chat": chat, "text": "second"}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        space
+            .record(
+                Id::new(),
+                "clean-restart-current",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": current_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": second_message,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": current_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": second_message,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        let mut replayed = neha_record::state::ReplayState::default();
+        space
+            .plane
+            .store
+            .backend()
+            .replay(&mut replayed)
+            .await
+            .unwrap();
+        let taint = neha_record::state::taint::run_taint_with(
+            &space.plane.store.reader(),
+            &replayed,
+            current_run,
+        )
+        .await;
+        assert!(
+            !taint.tainted && !taint.external,
+            "a clean prior trace and a clean Run stay clean after restart"
+        );
+        let run_view = replayed.runs[&current_run].clone();
+        *space.state.write().unwrap() = replayed.hot;
+        let events = neha_bot::run::fail_run_locked(
+            space.plane.store.as_ref(),
+            &space.state,
+            &run_view,
+            "interrupted",
+            "interrupted",
+        )
+        .await
+        .expect("the clean Run records its end");
+        let finished = events
+            .iter()
+            .find(|event| event.kind == EventKind::RunFinished)
+            .expect("the end writes RunFinished");
+        assert_eq!(finished.data["tainted"], json!(false));
+        assert_eq!(finished.data["external_taint"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn owner_schedule_derived_runs_skip_prior_traces_while_automation_compaction_keeps_them()
+    {
+        use crate::commands::fixtures::TestSpace;
+        use neha::record::{Author, EventDraft, EventKind};
+
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let first_message = Id::new();
+        let second_message = Id::new();
+        let first_reply = Id::new();
+        let prior_run = Id::new();
+        let delivery_run = Id::new();
+        let process_run = Id::new();
+        let automation_run = Id::new();
+        let work = Id::new();
+        let prior_action = Id::new();
+        space
+            .record(
+                Id::new(),
+                "s1-setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/ws",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": first_message, "chat": chat, "text": "first"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::AutomationAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "work": work,
+                            "bot": bot,
+                            "conversation": chat,
+                            "creator": owner,
+                            "name": "Daily",
+                            "trigger": {"kind": "schedule", "every_seconds": 300},
+                            "prompt": "run the check",
+                            "time_zone": "UTC",
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        space
+            .record(
+                Id::new(),
+                "s1-prior",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": first_message,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": first_message,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "step": 1,
+                            "action": prior_action,
+                            "tool": "web_fetch",
+                            "arguments": {"url": "https://example.invalid/page"},
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "step": 1,
+                            "action": prior_action,
+                            "tool": "web_fetch",
+                            "status": "succeeded",
+                            "output": "external page text",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "message": first_reply,
+                            "chat": chat,
+                            "run": prior_run,
+                            "text": "first done",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": prior_run,
+                            "status": "succeeded",
+                            "reply": first_reply,
+                            "usage": null,
+                            "error": null,
+                            "tainted": true,
+                            "external_taint": true,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": second_message, "chat": chat, "text": "second"}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        space
+            .record(
+                Id::new(),
+                "s1-derived",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": delivery_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": second_message,
+                            "origin": "subagent_delivery",
+                            "origin_automation": work,
+                            "external_taint": false,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": delivery_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": second_message,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": process_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": second_message,
+                            "origin": "process_event",
+                            "origin_automation": work,
+                            "external_taint": false,
+                            "input": "[background process p1]\nended\n",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": process_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": second_message,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        for run in [delivery_run, process_run] {
+            let (snapshot, current) = {
+                let (snapshot, guard) = neha_bot::run::load_history_snapshot(
+                    space.plane.store.as_ref(),
+                    &space.state,
+                    run,
+                )
+                .await
+                .expect("the derived Run snapshot loads");
+                let current = guard.runs.get(&run).cloned().expect("the derived Run");
+                (snapshot, current)
+            };
+            assert_eq!(
+                current.origin_automation,
+                Some(work),
+                "the Schedule lineage is captured on the derived Run"
+            );
+            assert!(
+                neha_bot::run::load_prior_tool_traces(space.plane.store.backend(), &snapshot)
+                    .await
+                    .is_empty(),
+                "a Schedule-derived Run never loads prior conversation tool traces"
+            );
+            assert_eq!(
+                neha_record::state::taint::known_run_external_tainted(
+                    &space.state.read().unwrap(),
+                    &current
+                ),
+                Some(false),
+                "a clean Schedule-derived Run is not forced into a prior-trace cold lookup"
+            );
+        }
+
+        let events = space
+            .record_events(
+                Id::new(),
+                "s4-automation",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": automation_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": second_message,
+                            "origin": "automation",
+                            "automation": work,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": automation_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": second_message,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": automation_run,
+                            "status": "succeeded",
+                            "reply": null,
+                            "usage": null,
+                            "error": null,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        let completion_seq = events
+            .iter()
+            .find(|event| {
+                event.kind == EventKind::RunFinished && event.data["run"] == json!(automation_run)
+            })
+            .expect("the Automation RunFinished event")
+            .seq;
+        let snapshot = space
+            .plane
+            .store
+            .reader()
+            .history_snapshot(
+                neha_record::store::read::HistoryRequest::for_post_run_compaction(
+                    automation_run,
+                    chat,
+                    None,
+                    false,
+                    bot,
+                    owner,
+                    completion_seq,
+                ),
+            )
+            .await
+            .expect("the post-run snapshot loads");
+        assert!(
+            neha_bot::run::load_prior_tool_traces(space.plane.store.backend(), &snapshot)
+                .await
+                .is_empty(),
+            "an Automation prompt still refuses prior conversation traces"
+        );
+        let post_run =
+            neha_bot::run::load_post_run_tool_traces(space.plane.store.backend(), &snapshot).await;
+        assert_eq!(
+            post_run
+                .iter()
+                .map(|trace| trace.run.id)
+                .collect::<Vec<_>>(),
+            vec![prior_run],
+            "background compaction after an Automation still summarizes prior User traces"
         );
     }
 }

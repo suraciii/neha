@@ -2671,12 +2671,10 @@ async fn a_multi_turn_on_demand_mcp_window_keeps_prefix_byte_identical_across_mi
     let extra_server = add_mcp_server(&mut socket, "extra", &extra_url, None).await;
 
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
-        // Turn 1: load + call docs/doc-3 via call_mcp_tool
+        // Turn 1: load two docs tools without calling an MCP tool, so the Run
+        // stays clean and Turn 2 keeps the same taint-gated tool groups.
         tool("load_tools", json!({"tools": ["docs/doc-3"]})),
-        tool(
-            "call_mcp_tool",
-            json!({"tool": "docs/doc-3", "arguments": {"query": "alpha"}}),
-        ),
+        tool("load_tools", json!({"tools": ["docs/doc-4"]})),
         text("turn 1 done"),
         // Turn 2 (after extra server enabled mid-window): load + call extra/ping via call_mcp_tool
         tool("load_tools", json!({"tools": ["extra/ping"]})),

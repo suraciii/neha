@@ -3,17 +3,35 @@
 
 use super::*;
 
+use futures_util::future::BoxFuture;
 use neha::entity_ref::EntityRefKind;
 use neha::surface::{EntityResolveQuery, MAX_ENTITY_RESOLVE_ITEMS};
 use neha_channel::format::{EntityRefTitles, collect_entity_ref_tokens};
 
+/// A sink that applies Record batches to the channel outbound state.
+struct OutboundSink<'a> {
+    server: &'a Arc<SpaceServer>,
+    outbound: &'a mut OutboundState,
+}
+
+impl RecordFollowerSink for OutboundSink<'_> {
+    fn process_batch<'a>(
+        &'a mut self,
+        events: Vec<Arc<Event>>,
+        mode: FollowerMode,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            process_batch(self.server, events, self.outbound, mode).await;
+        })
+    }
+}
+
 /// Begins following the Record after `cursor` and delivering channel notices.
 ///
 /// `cursor` is the last sequence the caller counted before starting work the
-/// task must see. The task subscribes first, then catches up through the
-/// store, because an event recorded between the capture and the subscription
-/// is in neither the channel nor before the cursor.
-pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
+/// task must see; on the first run it initializes the persisted cursor, while
+/// a restart resumes from the persisted cursor.
+pub fn spawn(server: Arc<SpaceServer>, cursor: Seq) -> JoinHandle<()> {
     // A deployment that disabled the channel follows nothing. The task still
     // exists so its owner can track and stop it, but it ends at once: no
     // catch-up, no delivery, and no typing heartbeat.
@@ -28,100 +46,150 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
         return tokio::spawn(async {});
     }
     server.begin_outbound_flush();
+    let flush_guard = OutboundFlushGuard(Arc::clone(&server));
+    let mut channel_stopping = server.subscribe_channel_stopping();
+    let mut outbound = OutboundState::new(
+        server.channels.waiting_batch_window_us(),
+        server.subscribe_channel_stopping(),
+    );
     tokio::spawn(async move {
-        let _flush_guard = OutboundFlushGuard(Arc::clone(&server));
-        let mut receiver = server.events.subscribe();
-        let mut channel_stopping = server.subscribe_channel_stopping();
-        let mut outbound = OutboundState::new(
-            server.channels.waiting_batch_window_us(),
-            server.subscribe_channel_stopping(),
+        let _flush_guard = flush_guard;
+        let start = RecordFollower::resolve_cursor(&server.store, FOLLOWER_NAME, cursor).await;
+        let resume_tail = cursor.max(start.cursor);
+        let mut follower = RecordFollower::new(
+            Arc::clone(&server.store),
+            &server.events,
+            &start,
+            resume_tail,
+            FOLLOWER_NAME,
+            "channel.cursor_expired",
         );
-        catch_up(&server, &mut cursor, &mut outbound).await;
+        if start.resumed {
+            let mut sink = OutboundSink {
+                server: &server,
+                outbound: &mut outbound,
+            };
+            follower
+                .catch_up_on_restart(&mut sink, server.clock().now())
+                .await;
+        } else {
+            let mut sink = OutboundSink {
+                server: &server,
+                outbound: &mut outbound,
+            };
+            follower.catch_up(&mut sink, FollowerMode::Normal).await;
+        }
+        // Re-enqueue still-pending waiting cards from the record so a card
+        // held in the escalation window when the last process stopped can
+        // still escalate once the User leaves.
+        enqueue_pending_cards(&server, &mut outbound.waiting, &mut outbound.escalating).await;
         let mut typing = TypingState::default();
         let mut heartbeat = tokio::time::interval(TELEGRAM_TYPING_INTERVAL);
         let mut batch_tick = tokio::time::interval(BATCH_TICK);
         let mut keepalive_interval = tokio::time::interval(KEEPALIVE_TICK);
         loop {
-            tokio::select! {
+            enum Wake {
+                DeliveryDone,
+                Input(FollowerInput),
+                Heartbeat,
+                BatchTick,
+                Keepalive,
+                Stopping,
+            }
+            let wake = tokio::select! {
                 Some(_) = outbound.deliveries.join_next(), if !outbound.deliveries.is_empty() => {
-                    outbound.deliveries.reap_completed();
+                    Wake::DeliveryDone
                 }
-                received = receiver.recv() => match received {
-                    Ok(event) => {
-                        if event.seq <= cursor {
-                            continue;
-                        }
-                        // Publishers append and then broadcast independently, so a
-                        // later sequence may arrive first. Drain the ordered record
-                        // instead of advancing the cursor over the missing event.
-                        if cursor.next() != Some(event.seq) {
-                            catch_up(&server, &mut cursor, &mut outbound).await;
-                            continue;
-                        }
-                        let mut batch = vec![event];
-                        let mut recover = false;
-                        while batch.len() < 256 {
-                            match receiver.try_recv() {
-                                Ok(next) if next.seq <= cursor => {}
-                                Ok(next) => {
-                                    if batch.last().and_then(|last| last.seq.next())
-                                        == Some(next.seq)
-                                    {
-                                        batch.push(next);
-                                    } else {
-                                        // This buffered event stays in the record;
-                                        // catch-up reads it after the contiguous batch.
-                                        recover = true;
-                                        break;
-                                    }
-                                }
-                                Err(TryRecvError::Lagged(_)) => {
-                                    recover = true;
-                                    break;
-                                }
-                                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
-                            }
-                        }
-                        process_batch(&server, batch, &mut cursor, &mut outbound).await;
-                        if recover {
-                            catch_up(&server, &mut cursor, &mut outbound).await;
-                        }
-                    }
-                    Err(RecvError::Lagged(_)) => catch_up(&server, &mut cursor, &mut outbound).await,
-                    Err(RecvError::Closed) => {
-                        outbound.deliveries.abort_all();
-                        outbound.deliveries.drain().await;
-                        break;
-                    }
-                },
-                _ = heartbeat.tick() => typing_tick(&server, &mut typing).await,
-                _ = batch_tick.tick() => {
+                input = follower.next() => Wake::Input(input),
+                _ = heartbeat.tick() => Wake::Heartbeat,
+                _ = batch_tick.tick() => Wake::BatchTick,
+                _ = keepalive_interval.tick() => Wake::Keepalive,
+                _ = channel_stopping.recv() => Wake::Stopping,
+            };
+            match wake {
+                Wake::DeliveryDone => outbound.deliveries.reap_completed(),
+                Wake::Input(FollowerInput::Batch(events)) => {
+                    let mut sink = OutboundSink {
+                        server: &server,
+                        outbound: &mut outbound,
+                    };
+                    follower
+                        .process_batch(&mut sink, events, FollowerMode::Normal)
+                        .await;
+                }
+                Wake::Input(FollowerInput::BatchThenCatchUp(events)) => {
+                    let mut sink = OutboundSink {
+                        server: &server,
+                        outbound: &mut outbound,
+                    };
+                    follower
+                        .process_batch(&mut sink, events, FollowerMode::Normal)
+                        .await;
+                    follower.catch_up(&mut sink, FollowerMode::Normal).await;
+                }
+                Wake::Input(FollowerInput::CatchUp) => {
+                    let mut sink = OutboundSink {
+                        server: &server,
+                        outbound: &mut outbound,
+                    };
+                    follower.catch_up(&mut sink, FollowerMode::Normal).await;
+                }
+                Wake::Input(FollowerInput::Closed) => {
+                    outbound.deliveries.abort_all();
+                    outbound.deliveries.drain().await;
+                    follower.persist().await;
+                    break;
+                }
+                Wake::Heartbeat => typing_tick(&server, &mut typing).await,
+                Wake::BatchTick => {
                     let now = now_micros();
                     outbound
                         .waiting
                         .set_window_us(server.channels.waiting_batch_window_us());
-                    flush_waiting(&server, &mut outbound.waiting, now, &mut outbound.deliveries).await;
-                    flush_escalating(&server, &mut outbound.escalating, now, &mut outbound.deliveries).await;
-                    flush_terminal(&server, &mut outbound.terminal, now, &mut outbound.deliveries).await;
+                    flush_waiting(
+                        &server,
+                        &mut outbound.waiting,
+                        now,
+                        &mut outbound.deliveries,
+                    )
+                    .await;
+                    flush_escalating(
+                        &server,
+                        &mut outbound.escalating,
+                        now,
+                        &mut outbound.deliveries,
+                    )
+                    .await;
+                    flush_terminal(
+                        &server,
+                        &mut outbound.terminal,
+                        now,
+                        &mut outbound.deliveries,
+                    )
+                    .await;
                 }
-                _ = keepalive_interval.tick() => {
-                    keepalive_tick(&server, &outbound.keepalive, now_micros(), &mut outbound.deliveries).await;
+                Wake::Keepalive => {
+                    keepalive_tick(
+                        &server,
+                        &outbound.keepalive,
+                        now_micros(),
+                        &mut outbound.deliveries,
+                    )
+                    .await;
                 }
-                _ = channel_stopping.recv() => {
+                Wake::Stopping => {
                     // The Space is closing: flush the buffered cards and wait
                     // for in-flight outbound deliveries within the shutdown
                     // budget, then abort anything still lingering before
                     // `OutboundFlushGuard` marks the loop flushed.
-                    let _ = tokio::time::timeout(
-                        SHUTDOWN_FLUSH_TIMEOUT,
-                        async {
-                            flush_on_shutdown(&server, &mut outbound).await;
-                            outbound.deliveries.drain().await;
-                        },
-                    )
+                    let _ = tokio::time::timeout(SHUTDOWN_FLUSH_TIMEOUT, async {
+                        flush_on_shutdown(&server, &mut outbound).await;
+                        outbound.deliveries.drain().await;
+                    })
                     .await;
                     outbound.deliveries.abort_all();
                     outbound.deliveries.drain().await;
+                    follower.persist().await;
                     break;
                 }
             }
@@ -141,8 +209,10 @@ impl Drop for OutboundFlushGuard {
 /// Flushes every buffered waiting and terminal card while the Space stops.
 ///
 /// The escalation batch flushes only windows that already expired or entries
-/// whose User holds no active lease: a card the User is still looking at in
-/// Neha is not pushed to the phone just because the process restarts.
+/// whose User holds no active lease. A card held for a User who still has a
+/// desktop lease is not pushed to the phone just because the process stops;
+/// it stays pending in the record and the next process re-enqueues it from
+/// the startup pending-card scan, so it escalates once the User leaves.
 async fn flush_on_shutdown(server: &Arc<SpaceServer>, outbound: &mut OutboundState) {
     let now = now_micros();
     for (connection_id, entries) in outbound.waiting.drain_all() {
@@ -187,56 +257,52 @@ impl OutboundState {
 async fn process_batch(
     server: &Arc<SpaceServer>,
     events: Vec<Arc<Event>>,
-    cursor: &mut Seq,
     outbound: &mut OutboundState,
+    mode: FollowerMode,
 ) {
-    let Some(last) = events.last().map(|event| event.seq) else {
-        return;
-    };
-    if last <= *cursor {
+    if events.is_empty() {
         return;
     }
-    *cursor = last;
     for event in &events {
-        deliver_event(server, event, outbound).await;
+        match mode {
+            FollowerMode::Normal => deliver_event(server, event, outbound).await,
+            FollowerMode::RestartReplay => deliver_event_on_restart(server, event, outbound).await,
+        }
     }
 }
 
-async fn catch_up(server: &Arc<SpaceServer>, cursor: &mut Seq, outbound: &mut OutboundState) {
-    let reader = server.store.reader();
-    loop {
-        let before = *cursor;
-        let page = match reader.events_from(before, 256).await {
-            Ok(page) => page,
-            Err(neha_record_sql::store::StoreError::CursorExpired { floor_seq, .. }) => {
-                if floor_seq <= before {
-                    return;
-                }
-                tracing::warn!(
-                    target: "neha::channel",
-                    event = "channel.cursor_expired",
-                    cursor = before.as_i64(),
-                    floor_seq = floor_seq.as_i64(),
-                    "channel outbound follower cursor fell behind pruned events floor; advancing to floor_seq"
-                );
-                *cursor = floor_seq;
-                continue;
+/// Restart replay handles only recent terminal replies, card-settlement
+/// cleanup, and pending SkillSave cards. Still-pending waiting cards are
+/// re-enqueued once by the startup scan that follows catch-up, with
+/// `channel_delivered_cards` deduplication; everything else is old
+/// notification material that must not replay after a restart.
+async fn deliver_event_on_restart(
+    server: &Arc<SpaceServer>,
+    event: &Event,
+    outbound: &mut OutboundState,
+) {
+    match event.kind {
+        EventKind::RunFinished
+        | EventKind::TaskStateChanged
+        | EventKind::ApprovalDecided
+        | EventKind::ApprovalExpired
+        | EventKind::QuestionDecided
+        | EventKind::QuestionExpired
+        | EventKind::VaultSaved
+        | EventKind::VaultRequestGranted
+        | EventKind::VaultDeclined
+        | EventKind::CredentialExpired => deliver_event(server, event, outbound).await,
+        EventKind::RunWaiting => {
+            if server.channels.ensure_loaded().await.is_ok()
+                && !server.channels.connections().is_empty()
+            {
+                settle_takeover_wait(server, event, &mut outbound.deliveries).await;
             }
-            Err(_) => return,
-        };
-        if !page.events.is_empty() {
-            process_batch(
-                server,
-                page.events.into_iter().map(Arc::new).collect(),
-                cursor,
-                outbound,
-            )
-            .await;
         }
-        if page.next <= before {
-            return;
+        EventKind::MessageAdded if is_pending_skill_save_event(event) => {
+            deliver_event(server, event, outbound).await;
         }
-        *cursor = page.next;
+        _ => {}
     }
 }
 
@@ -340,7 +406,11 @@ async fn deliver_event(server: &Arc<SpaceServer>, event: &Event, outbound: &mut 
 /// Clears persisted delivered-card rows for a settled or expired card and, for
 /// active Telegram connections that stored an `external_message_id`, calls
 /// `editMessageText` in place to remove stale Inline Keyboard buttons.
-async fn settle_delivered_cards<F>(
+///
+/// Rows whose Telegram edit fails stay persisted so a later settle or restart
+/// can retry instead of losing the card; rows with nothing to edit settle at
+/// once.
+pub(super) async fn settle_delivered_cards<F>(
     server: &Arc<SpaceServer>,
     kind: DeliveredCardKind,
     card_id: Id,
@@ -351,7 +421,7 @@ async fn settle_delivered_cards<F>(
 {
     let rows = server
         .channels
-        .take_delivered_cards_for_card(kind, card_id)
+        .delivered_cards_for_card(kind, card_id)
         .await;
     if rows.is_empty() {
         return;
@@ -363,12 +433,25 @@ async fn settle_delivered_cards<F>(
             .as_deref()
             .and_then(|raw| raw.parse::<i64>().ok())
         else {
+            server.channels.delete_delivered_card(&row).await;
             continue;
         };
         let Some(connection) = server.channels.connection(row.connection_id) else {
+            server.channels.delete_delivered_card(&row).await;
             continue;
         };
-        if connection.kind != ChannelKind::Telegram || connection.status != ChannelStatus::Active {
+        if connection.kind != ChannelKind::Telegram
+            || matches!(
+                connection.status,
+                ChannelStatus::ReauthRequired | ChannelStatus::Disabled
+            )
+        {
+            server.channels.delete_delivered_card(&row).await;
+            continue;
+        }
+        if connection.status != ChannelStatus::Active {
+            // A temporary pause keeps the row so a later settle can still
+            // clear the Telegram keyboard after the connection resumes.
             continue;
         }
         let server = Arc::clone(server);
@@ -377,10 +460,19 @@ async fn settle_delivered_cards<F>(
             .spawn(async move {
                 let _send = server.channels.lock_send(connection.id).await;
                 let Some(current) = server.channels.connection(connection.id) else {
+                    server.channels.delete_delivered_card(&row).await;
                     return;
                 };
-                if current.kind != ChannelKind::Telegram || current.status != ChannelStatus::Active
+                if current.kind != ChannelKind::Telegram
+                    || matches!(
+                        current.status,
+                        ChannelStatus::ReauthRequired | ChannelStatus::Disabled
+                    )
                 {
+                    server.channels.delete_delivered_card(&row).await;
+                    return;
+                }
+                if current.status != ChannelStatus::Active {
                     return;
                 }
                 let Ok(client) = server.channels.telegram_client(&current) else {
@@ -388,14 +480,18 @@ async fn settle_delivered_cards<F>(
                 };
                 let locale = server.channels.resolve_locale(&current, None).await;
                 let text = status_for(locale);
-                let _ = client
+                if client
                     .edit_message_text(
                         &current.external_user_id,
                         message_id,
                         &text,
                         Some(&InlineKeyboard::empty()),
                     )
-                    .await;
+                    .await
+                    .is_ok()
+                {
+                    server.channels.delete_delivered_card(&row).await;
+                }
             })
             .await;
     }
@@ -664,7 +760,7 @@ pub(crate) async fn send_text(
 
 /// Sends one text reply while the caller already holds the connection's send
 /// guard, so a multi-part result stays in order.
-pub(super) async fn send_text_inner(
+pub(crate) async fn send_text_inner(
     server: &std::sync::Arc<SpaceServer>,
     connection: &crate::channel::service::ChannelConnection,
     text: &str,
