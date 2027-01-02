@@ -1576,6 +1576,7 @@ fn approval_payload(run: Id, chat: Id, bot: Id, acting: Id, approval: Id) -> Wai
     WaitingPayload {
         run,
         chat,
+        thread: None,
         bot,
         acting,
         source: "Launch · ship it".to_owned(),
@@ -1597,6 +1598,7 @@ fn question_payload(run: Id, chat: Id, bot: Id, acting: Id, question: Id) -> Wai
     WaitingPayload {
         run,
         chat,
+        thread: None,
         bot,
         acting,
         source: "Launch · ship it".to_owned(),
@@ -1886,6 +1888,7 @@ fn credential_and_takeover_cards_never_extend_to_shared_containers() {
         let credential = WaitingPayload {
             run,
             chat,
+            thread: None,
             bot: fixture.bot,
             acting: fixture.owner,
             source: String::new(),
@@ -1899,6 +1902,7 @@ fn credential_and_takeover_cards_never_extend_to_shared_containers() {
         let takeover = WaitingPayload {
             run,
             chat,
+            thread: None,
             bot: fixture.bot,
             acting: fixture.owner,
             source: String::new(),
@@ -3965,6 +3969,7 @@ fn skill_save_payload(run: Id, chat: Id, bot: Id, acting: Id, message: Id) -> Wa
     WaitingPayload {
         run,
         chat,
+        thread: None,
         bot,
         acting,
         source: "Ada".to_owned(),
@@ -4149,6 +4154,257 @@ fn a_waiting_card_follows_the_users_attention() {
         waiting_route(false, true, false, false),
         WaitingRoute::Immediate
     );
+}
+
+#[test]
+fn a_waiting_card_in_a_thread_is_suppressed_only_while_that_thread_is_viewed() {
+    let fixture = permission_fixture();
+    let group = fixture.group;
+    let thread2 = Id::new();
+    let mut payload = question_payload(
+        fixture.question_run,
+        fixture.board,
+        fixture.bot,
+        fixture.owner,
+        fixture.question,
+    );
+    payload.thread = Some(thread2);
+    let ready = ready_waiting(
+        fixture.state.hot(),
+        &payload,
+        fixture.owner,
+        ContainerKind::Board,
+        Some(fixture.bot),
+        &card_facts_from_state(&fixture.state, &payload.card),
+    )
+    .expect("the owner may answer the Board Question");
+    assert_eq!(
+        ready.thread,
+        Some(thread2),
+        "the resolved waiting entry keeps its Thread"
+    );
+
+    let presence = crate::presence::Presence::default();
+    let connection = Id::new();
+    presence.connect(fixture.owner, Id::new(), connection, None);
+    // Viewing the Group main stream does not count as viewing Thread 2.
+    presence.report_thread(fixture.owner, connection, true, Some(group), None);
+    let viewing = waiting_presence_viewing(&presence, fixture.owner, group, Some(thread2));
+    let suppressed = waiting_presence_suppressed(&presence, fixture.owner, group, Some(thread2));
+    assert!(!viewing);
+    assert!(!suppressed);
+    assert_eq!(
+        waiting_route(
+            false,
+            false,
+            viewing,
+            presence.has_active_lease(fixture.owner)
+        ),
+        WaitingRoute::Escalating,
+        "a fresh lease elsewhere holds the Thread card instead of suppressing it"
+    );
+    assert_eq!(
+        delivery_decision(DeliveryInput {
+            origin: false,
+            kind: DeliveryKind::Waiting,
+            suppressed,
+            muted: false,
+            mode: SyncMode::Smart,
+            window_open: true,
+            active: true,
+        }),
+        Delivery::Proactive,
+        "the Thread card is still delivered when the User watches the main stream"
+    );
+
+    // Viewing Thread 2 itself suppresses its waiting card.
+    presence.report_thread(fixture.owner, connection, true, Some(group), Some(thread2));
+    let viewing = waiting_presence_viewing(&presence, fixture.owner, group, Some(thread2));
+    let suppressed = waiting_presence_suppressed(&presence, fixture.owner, group, Some(thread2));
+    assert!(viewing);
+    assert!(suppressed);
+    assert_eq!(
+        waiting_route(false, false, viewing, true),
+        WaitingRoute::Suppressed
+    );
+    assert_eq!(
+        delivery_decision(DeliveryInput {
+            origin: false,
+            kind: DeliveryKind::Waiting,
+            suppressed,
+            muted: false,
+            mode: SyncMode::Smart,
+            window_open: true,
+            active: true,
+        }),
+        Delivery::Skip
+    );
+}
+
+#[tokio::test]
+async fn waiting_payload_reads_the_runs_thread() {
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha_record_sql::store::AppendRequest;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = crate::home::Home::open(directory.path()).unwrap();
+    let running = crate::space::start::start_with_clock(
+        home,
+        0,
+        std::sync::Arc::new(neha_record::clock::ManualClock::default()),
+    )
+    .await
+    .unwrap();
+    let server = crate::server::test_support::server_for_test(&running);
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let root = Id::new();
+    let reply = Id::new();
+    let run = Id::new();
+    let card = Id::new();
+    let question = Id::new();
+    let appended = server
+        .plane
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "waiting-payload-thread".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    serde_json::json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    serde_json::json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/ws",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    serde_json::json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner),
+                    serde_json::json!({
+                        "group": group,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    serde_json::json!({"message": root, "chat": group, "text": "thread root"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    serde_json::json!({
+                        "message": reply,
+                        "chat": group,
+                        "text": "work in thread 2",
+                        "reply_to": root,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "run": run,
+                        "chat": group,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": reply,
+                        "settles_command": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "run": run,
+                        "chat": group,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": reply,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "message": card,
+                        "chat": group,
+                        "text": "Pick a time",
+                        "run": run,
+                        "reply_to": root,
+                        "card": {
+                            "kind": "question",
+                            "question": question,
+                            "input": {"text": "Pick a time"},
+                        },
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::QuestionRequested,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "question": question,
+                        "message": card,
+                        "run": run,
+                        "chat": group,
+                        "bot": bot,
+                        "acting": owner,
+                        "step": 1,
+                        "index": 0,
+                        "call": "ask",
+                        "input": {"text": "Pick a time"},
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .expect("seed the threaded Question");
+    let event = appended
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::QuestionRequested)
+        .expect("the QuestionRequested event")
+        .clone();
+    let payload = waiting_payload(server, &event)
+        .await
+        .expect("the pending Question parses");
+    assert_eq!(
+        payload.thread,
+        Some(root),
+        "the waiting payload names the Run's Thread"
+    );
+    running.shutdown().await;
 }
 
 #[tokio::test]

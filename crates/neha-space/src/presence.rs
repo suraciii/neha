@@ -273,12 +273,28 @@ impl Presence {
     /// Task result is suppressed only while its Board is the one on screen.
     #[must_use]
     pub fn viewing(&self, user: Id, conversation: Id) -> bool {
+        self.viewing_thread(user, conversation, None)
+    }
+
+    /// Returns whether a fresh lease of `user` is actively viewing
+    /// `(conversation, thread)`.
+    ///
+    /// Viewing a Group's main stream does not count as viewing one of its
+    /// Threads, while a lease on a Thread does cover its Conversation's main
+    /// stream.
+    #[must_use]
+    pub fn viewing_thread(&self, user: Id, conversation: Id, thread: Option<Id>) -> bool {
         let now = self.now();
         let leases = self.leases.lock().expect("presence leases");
         leases.iter().any(|((account, _), lease)| {
             *account == user
                 && now.duration_since(lease.seen) <= LEASE_TTL
-                && lease.conversation == Some(conversation)
+                && NoticeKind::Waiting.suppresses_on_target(
+                    lease.conversation,
+                    lease.thread,
+                    conversation,
+                    thread,
+                )
         })
     }
 
@@ -342,7 +358,21 @@ impl Presence {
     /// in Neha never suppresses the Run the channel started.
     #[must_use]
     pub fn suppresses_channel_run(&self, run: Id, user: Id, chat: Id) -> bool {
-        self.is_run_ui_interacted(run) && self.viewing(user, chat)
+        self.suppresses_channel_run_thread(run, user, chat, None)
+    }
+
+    /// Returns whether a channel-started Run's notice stays quiet because the
+    /// User already took it over in Neha and is looking at its
+    /// `(conversation, thread)`.
+    #[must_use]
+    pub fn suppresses_channel_run_thread(
+        &self,
+        run: Id,
+        user: Id,
+        chat: Id,
+        thread: Option<Id>,
+    ) -> bool {
+        self.is_run_ui_interacted(run) && self.viewing_thread(user, chat, thread)
     }
 
     /// Returns how many fresh or stale connection leases a User currently holds.
@@ -677,5 +707,21 @@ mod tests {
         presence.report_thread(user, conn, true, Some(group), Some(thread_a));
         assert!(presence.suppresses_thread(user, NoticeKind::Address, group, Some(thread_a)));
         assert!(!presence.suppresses_thread(user, NoticeKind::Address, group, Some(thread_b)));
+
+        // Waiting cards follow the same Thread scope, and viewing a Thread is
+        // not the same as viewing the Group's main stream.
+        assert!(presence.viewing_thread(user, group, Some(thread_a)));
+        assert!(!presence.viewing_thread(user, group, Some(thread_b)));
+        presence.report_thread(user, conn, true, Some(group), None);
+        assert!(!presence.viewing_thread(user, group, Some(thread_a)));
+        assert!(!presence.suppresses_thread(user, NoticeKind::Waiting, group, Some(thread_a)));
+        assert!(presence.suppresses_thread(user, NoticeKind::Waiting, group, None));
+
+        // A channel-started Run's takeover follows the same Thread scope.
+        let run = Id::new();
+        presence.mark_run_ui_interacted(run);
+        assert!(!presence.suppresses_channel_run_thread(run, user, group, Some(thread_a)));
+        presence.report_thread(user, conn, true, Some(group), Some(thread_a));
+        assert!(presence.suppresses_channel_run_thread(run, user, group, Some(thread_a)));
     }
 }
