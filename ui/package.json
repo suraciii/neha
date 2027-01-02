@@ -24,8 +24,8 @@
     "micromark-extension-gfm": "3.0.0",
     "qrcode-generator": "^2.0.4",
     "solid-js": "2.0.6",
-    "vega": "6.4.3",
-    "vega-interpreter": "2.3.3",
+    "vega": "6.4.4",
+    "vega-interpreter": "2.3.4",
     "vega-lite": "6.5.0"
   },
   "devDependencies": {
