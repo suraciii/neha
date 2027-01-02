@@ -105,6 +105,7 @@ impl Node {
         .await
     }
 
+    #[cfg(feature = "gateway-tests")]
     async fn start_single_with_ui(
         directory: TempDir,
         pool: sqlx::PgPool,
@@ -1440,6 +1441,7 @@ async fn cluster_single_origin_bootstraps_the_default_and_authenticates_owner_co
     drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
+#[cfg(feature = "gateway-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn cluster_cold_invitation_entry_retries_with_the_requested_space_name() {
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
@@ -1594,6 +1596,7 @@ async fn cluster_cold_invitation_entry_retries_with_the_requested_space_name() {
     drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
+#[cfg(feature = "gateway-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
@@ -1769,6 +1772,7 @@ async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
     drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
+#[cfg(feature = "gateway-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn cluster_member_provision_pending_survives_a_lease_release_race() {
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
@@ -2210,6 +2214,7 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
     drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
+#[cfg(feature = "gateway-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn gateway_serves_real_single_origin_roles_before_and_after_setup() {
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
