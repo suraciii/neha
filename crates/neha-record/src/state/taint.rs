@@ -735,7 +735,11 @@ fn scan_hot_taint_inner<C: ColdAccess>(
     axis: Axis,
     follow_parent: bool,
 ) -> TaintScan {
-    if axis.recorded(run) == Some(true) {
+    // A caller may hold a Run view cloned before the live projection was
+    // raised with inherited replay taint; the Hot entry for the same Run is
+    // authoritative for that level.
+    let hot = state.runs.get(&run.id);
+    if axis.recorded(run) == Some(true) || hot.is_some_and(|hot| axis.recorded(hot) == Some(true)) {
         return TaintScan::Known(true);
     }
     let mut tainted = false;
