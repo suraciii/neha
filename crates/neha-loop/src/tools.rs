@@ -329,7 +329,7 @@ pub fn offered_to_subagent(name: &str) -> bool {
     match name {
         ASK_USER | PING_USER | HANDOFF_TO_BOT | REQUEST_CONTROL | PRESENT_CARD
         | PRESENT_TASK_STATUS | PRESENT_WIDGET | REMEMBER | FORGET | SCHEDULE_WAKE
-        | REQUEST_CREDENTIAL | CANVAS_EDIT => false,
+        | REQUEST_CREDENTIAL | CANVAS_EDIT | PLAN => false,
         _ => {
             !is_screen(name)
                 && !is_automation(name)

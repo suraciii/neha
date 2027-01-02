@@ -118,6 +118,20 @@ pub struct ThreadArchiveResult {
     pub archived: bool,
 }
 
+/// What a `work_plan_clear` cleared.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct WorkPlanClearResult {
+    /// The 1:1 Chat or Group/Board container.
+    pub chat: Id,
+    /// The Group or Board Thread; absent for a 1:1 Chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread: Option<Id>,
+    /// Always true.
+    pub cleared: bool,
+}
+
 /// The Task an archive or restore changed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
@@ -448,6 +462,10 @@ pub struct GroupCanvasSaveResult {
 pub struct ChatOpenResult {
     /// The caller's Chat with the Bot.
     pub chat: ChatView,
+    /// The Chat's complete work progress, when it holds one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub work_plan: Option<crate::state::WorkPlan>,
     /// The User who asked.
     pub user: Id,
     /// Whether this command created the Chat.

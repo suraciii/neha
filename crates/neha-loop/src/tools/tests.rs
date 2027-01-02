@@ -9,7 +9,7 @@ use neha::computer::Action;
 use neha::computer::{Pointer, ScreenCommand};
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope};
-use neha::record::{MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES};
+use neha::record::{MAX_PLAN_ENTRIES, MAX_PLAN_NOTE_CHARS, MAX_PLAN_TITLE_BYTES};
 use neha::seq::Seq;
 use neha::vault::{VaultFieldSpec, VaultKind, VaultSchema, VaultTemplate, VaultVariable};
 
@@ -47,9 +47,9 @@ use super::{
     is_credential, is_load_tools, is_memory, is_plan, is_present_action, is_present_card,
     is_present_widget, is_question, is_screen, is_self_container, is_skill_save,
     is_space_management, is_space_management_read, is_web, list_output, load_tools_spec,
-    multi_computer_specs, observes_screen, observes_screen_result, parse, parse_skill_save,
-    plan_output, present_action_spec, request_output, restart_safety, screen_specs,
-    self_container_specs, skill_save_spec, space_management_specs, specs, vault,
+    multi_computer_specs, observes_screen, observes_screen_result, offered_to_subagent, parse,
+    parse_skill_save, plan_output, present_action_spec, request_output, restart_safety,
+    screen_specs, self_container_specs, skill_save_spec, space_management_specs, specs, vault,
 };
 use super::{LEGACY_APP_NAMES, RestartSafety};
 
@@ -3677,14 +3677,17 @@ fn a_plan_call_carries_the_whole_list() {
                 PlanEntry {
                     title: "Read the receipts".to_owned(),
                     state: PlanState::Done,
+                    note: None,
                 },
                 PlanEntry {
                     title: "Buy the pass".to_owned(),
                     state: PlanState::Doing,
+                    note: None,
                 },
                 PlanEntry {
                     title: "Email finance".to_owned(),
                     state: PlanState::Pending,
+                    note: None,
                 },
             ],
         })
@@ -3710,6 +3713,62 @@ fn a_plan_call_carries_the_whole_list() {
     );
     assert!(parse("plan", r#"{}"#).is_err());
     assert!(parse("plan", r#"{"entries":[{"title":"x"}]}"#).is_err());
+}
+
+#[test]
+fn a_plan_call_carries_optional_notes_and_stays_out_of_subagents() {
+    let arguments = serde_json::json!({
+        "entries": [
+            {
+                "title": "Ship the fix",
+                "state": "done",
+                "note": "  PR #42 merged; gates green  ",
+            },
+            {"title": "Watch the deploy", "state": "doing", "note": "   "},
+        ]
+    });
+    let call = parse("plan", &arguments.to_string()).unwrap();
+    let Call::Plan(call) = call else {
+        panic!("a plan call is a plan");
+    };
+    assert_eq!(
+        call.entries,
+        vec![
+            PlanEntry {
+                title: "Ship the fix".to_owned(),
+                state: PlanState::Done,
+                note: Some("PR #42 merged; gates green".to_owned()),
+            },
+            PlanEntry {
+                title: "Watch the deploy".to_owned(),
+                state: PlanState::Doing,
+                note: None,
+            },
+        ]
+    );
+
+    // The note keeps the record's one-line and character bounds.
+    for note in [
+        "line\nbreak".to_owned(),
+        "tab\there".to_owned(),
+        "x".repeat(MAX_PLAN_NOTE_CHARS + 1),
+    ] {
+        let bad = serde_json::json!({
+            "entries": [{"title": "x", "state": "done", "note": note}]
+        });
+        assert!(parse("plan", &bad.to_string()).is_err());
+    }
+    let unicode = serde_json::json!({
+        "entries": [{
+            "title": "x",
+            "state": "done",
+            "note": "证".repeat(MAX_PLAN_NOTE_CHARS),
+        }]
+    });
+    assert!(parse("plan", &unicode.to_string()).is_ok());
+
+    // A Subagent never receives the plan tool.
+    assert!(!offered_to_subagent(PLAN));
 }
 
 #[test]
@@ -3766,14 +3825,17 @@ fn a_plan_answer_counts_the_done_lines() {
         PlanEntry {
             title: "a".to_owned(),
             state: PlanState::Done,
+            note: None,
         },
         PlanEntry {
             title: "b".to_owned(),
             state: PlanState::Doing,
+            note: None,
         },
         PlanEntry {
             title: "c".to_owned(),
             state: PlanState::Pending,
+            note: None,
         },
     ];
     assert_eq!(plan_output(&entries), "Plan updated: 1 of 3 done.");

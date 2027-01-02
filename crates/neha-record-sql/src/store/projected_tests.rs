@@ -1205,6 +1205,8 @@ async fn automation_wakeup_from_the_plan_matches_the_full_state() {
             status: neha_record::state::ChatStatus::Idle,
             active_run: None,
             plan: None,
+            work_plan_summary: None,
+            work_plan: None,
             waiting: None,
             background: None,
             last_message_preview: None,

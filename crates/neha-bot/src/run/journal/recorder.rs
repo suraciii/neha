@@ -11,8 +11,8 @@ use neha::id::Id;
 use neha::model::WebActivityRecord;
 use neha::record::{
     ActionRefusalReason, ActionStatus as RecordedActionStatus, ApprovalMode, ApprovalReason,
-    ApprovalScope, Author, CardData, Caution, EventDraft, EventKind, QUESTION_CARD_KIND,
-    QuestionRequested, RunPlanned,
+    ApprovalScope, Author, CardData, Caution, EventDraft, EventKind, PlanUpdated,
+    QUESTION_CARD_KIND, QuestionRequested,
 };
 use neha::surface::ThinkingLevel;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
@@ -22,7 +22,7 @@ use neha_loop::{
     RecordedCall as LoopCall, Recorder, VaultAnswer,
 };
 use neha_record::conversation::drafts::MessageDraft;
-use neha_record::state::{RunView, State};
+use neha_record::state::{RunView, State, StateAccess as _};
 use neha_record::store::read::{BotReplyQuery, PendingDeliveryQuery};
 use serde_json::{Value, json};
 
@@ -832,6 +832,24 @@ impl RunRecorder<'_, '_> {
         (error == Some(refusal.as_str()) || output == refusal)
             .then_some((ActionRefusalReason::DesktopLocked, target))
     }
+
+    /// Records the answer to a plan call the surface refuses.
+    ///
+    /// The refusal changes no work progress, but the call still needs a
+    /// recorded result so recovery and wait-resume replay the exact text
+    /// instead of treating the call as unfinished. The caller already holds
+    /// the approval write lock.
+    async fn plan_refused(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        answer: &str,
+    ) -> Result<ToolOutput, LoopError> {
+        let draft = self.memory_answered(step, call, answer)?;
+        self.log.append(vec![draft]).await?;
+
+        Ok(ToolOutput::full(answer.to_owned()))
+    }
 }
 
 /// What the anti-exfiltration gate decided for one `web_fetch` call.
@@ -1013,6 +1031,28 @@ async fn web_fetch_url_secret(redactor: Option<&dyn ReasoningRedactor>, url: &st
         WebUrlSecret::Found
     } else {
         WebUrlSecret::Clean
+    }
+}
+
+/// Scrubs one loop refusal before it is written into `RunReply`.
+///
+/// A refusal can quote tool input (for example malformed widget HTML), so it
+/// passes through the same Vault redactor as recorded arguments. A Space that
+/// cannot name every secret fails closed to a static sentence instead of
+/// persisting unverified text.
+async fn record_refusal(
+    redactor: Option<&dyn ReasoningRedactor>,
+    refused: Option<&str>,
+) -> Option<String> {
+    const WITHHELD: &str =
+        "call refused (details withheld because the Vault could not be verified)";
+    let text = refused?;
+    match redactor {
+        Some(redactor) => match redactor.review_texts(vec![text.to_owned()]).await {
+            Some(mut texts) => texts.pop().or_else(|| Some(WITHHELD.to_owned())),
+            None => Some(WITHHELD.to_owned()),
+        },
+        None => Some(text.to_owned()),
     }
 }
 
@@ -1417,6 +1457,7 @@ impl Recorder for RunRecorder<'_, '_> {
         };
         let mut recorded_calls = Vec::with_capacity(calls.len());
         for call in &calls {
+            let refused = record_refusal(self.reasoning_redactor, call.refused.as_deref()).await;
             let resolved_mcp = if call.refused.is_none() {
                 if let Some(tool) = self.mcp.mcp_tool(&call.tool) {
                     (!self.mcp.is_unavailable_in_window(&call.tool)).then_some(tool)
@@ -1443,7 +1484,7 @@ impl Recorder for RunRecorder<'_, '_> {
                     "server": tool.server,
                     "model_name": call.tool,
                     "arguments": call.arguments,
-                    "refused": call.refused,
+                    "refused": refused,
                 }),
                 None => {
                     let arguments = record_arguments(
@@ -1457,7 +1498,7 @@ impl Recorder for RunRecorder<'_, '_> {
                         "call": call.call,
                         "tool": call.tool,
                         "arguments": arguments.as_ref(),
-                        "refused": call.refused,
+                        "refused": refused,
                     })
                 }
             };
@@ -2986,16 +3027,70 @@ impl Recorder for RunRecorder<'_, '_> {
         if let Some(recorded) = self.recorded_plan(step, call)? {
             return Ok(ToolOutput::full(recorded));
         }
-        let data = RunPlanned {
-            run: self.log.run,
-            step,
-            call: call.call.clone(),
+        let target = {
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let run = state
+                .runs
+                .get(&self.log.run)
+                .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
+            if run.subagent.is_some() {
+                None
+            } else {
+                let chat = run.chat;
+                let thread = state
+                    .is_threaded_container(chat)
+                    .then(|| state.run_thread(run));
+                Some((chat, thread))
+            }
+        };
+        let Some((chat, thread)) = target else {
+            return self
+                .plan_refused(
+                    step,
+                    call,
+                    "The plan was not changed: a Subagent does not set work progress.",
+                )
+                .await;
+        };
+        if let Some(thread) = thread {
+            let task = self
+                .log
+                .store()
+                .reader()
+                .task_for_thread(chat, thread)
+                .await
+                .map_err(|error| LoopError::Record(error.to_string()))?;
+            if let Some(task) = task
+                && task.archived_at.is_none()
+                && let Some(owner) = task.assignee.or(task.claimed_by)
+                && owner != self.log.bot
+                && task.active_run != Some(self.log.run)
+            {
+                return self
+                    .plan_refused(
+                        step,
+                        call,
+                        "The plan was not changed: this Task is assigned to another Bot.",
+                    )
+                    .await;
+            }
+        }
+        let data = PlanUpdated {
+            chat,
+            thread,
+            run: Some(self.log.run),
+            step: Some(step),
+            call: Some(call.call.clone()),
             entries: request.entries.clone(),
         };
         let data =
             serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;
         self.log
-            .append(vec![self.log.bot_draft(EventKind::RunPlanned, data)])
+            .append(vec![self.log.bot_draft(EventKind::PlanUpdated, data)])
             .await?;
 
         Ok(ToolOutput::full(neha_loop::tools::plan_output(
@@ -3377,7 +3472,17 @@ impl Recorder for RunRecorder<'_, '_> {
         if attempted {
             return Ok(None);
         }
-        let (chat, bot, thread, cutoff, group, user_cutoff, origin, origin_attended) = {
+        let (
+            chat,
+            bot,
+            thread,
+            progress_thread,
+            cutoff,
+            group,
+            user_cutoff,
+            origin,
+            origin_attended,
+        ) = {
             let state = self
                 .log
                 .state()
@@ -3391,12 +3496,14 @@ impl Recorder for RunRecorder<'_, '_> {
             // Board compaction must stay within the same Thread.
             let group = neha_record::state::StateAccess::is_threaded_container(&*state, run.chat);
             let thread = state.run_thread_id(run);
+            let progress_thread = group.then(|| state.run_thread(run));
             let user_cutoff =
                 neha_record::store::read::user_message_cutoff_for_run(run.origin, run.seq);
             (
                 run.chat,
                 run.bot,
                 thread,
+                progress_thread,
                 cutoff,
                 group,
                 user_cutoff,
@@ -3631,9 +3738,36 @@ impl Recorder for RunRecorder<'_, '_> {
                 &background_processes,
             );
         }
+        // Refresh the work-surface progress anchor on the summary turn and
+        // strip any older copy from the retained tail, so the Model reads the
+        // current list once instead of a stale Run-start snapshot.
+        let current_progress = Box::pin(crate::run::prompt::load_current_progress_for_surface(
+            self.log.store().backend(),
+            self.log.state(),
+            chat,
+            group,
+            progress_thread,
+        ))
+        .await;
+        if let Some(current_progress) = current_progress.as_deref() {
+            crate::run::prompt::append_current_progress_to_message(
+                &mut summary_turn,
+                current_progress,
+            );
+        }
         let mut projection = Vec::with_capacity(messages.len() - cut + 1);
         projection.push(summary_turn);
-        projection.extend_from_slice(&messages[cut..]);
+        for mut retained in messages[cut..].iter().cloned() {
+            let stripped = crate::run::prompt::strip_current_progress_from_message(&mut retained);
+            if stripped
+                && retained.role == LoopRole::User
+                && retained.pictures.is_empty()
+                && retained.content.as_deref().is_none_or(str::is_empty)
+            {
+                continue;
+            }
+            projection.push(retained);
+        }
         self.task_reminder.note_compacted();
 
         Ok(Some(neha_loop::Compaction {
@@ -3733,9 +3867,9 @@ mod tests {
     use super::{
         DELETE_CREDENTIAL_REFUSAL, ReasoningRedactor, WebFetchGate, WebUrlSecret,
         an_unread_delivery_remains, application_summary, apply_web_activity_taint, approval,
-        delivery_owes_the_user_an_answer, document_refusal, percent_decode_url, replan_refusal,
-        retired_vault_refusal, space_served_without_approval, web_fetch_card_draft, web_fetch_gate,
-        web_fetch_url_secret, with_web_activities,
+        delivery_owes_the_user_an_answer, document_refusal, percent_decode_url, record_refusal,
+        replan_refusal, retired_vault_refusal, space_served_without_approval, web_fetch_card_draft,
+        web_fetch_gate, web_fetch_url_secret, with_web_activities,
     };
 
     /// A minimal Chat with `bot` in it.
@@ -4435,5 +4569,38 @@ mod tests {
             web_fetch_url_secret(None, "https://example.com/page").await,
             WebUrlSecret::Clean
         );
+    }
+
+    #[tokio::test]
+    async fn a_recorded_refusal_is_scrubbed_before_it_reaches_run_reply() {
+        let redactor = FakeSecretRedactor {
+            secret: "sk-live-secret-99999",
+            unavailable: false,
+        };
+        assert_eq!(
+            record_refusal(
+                Some(&redactor),
+                Some("widget HTML repeats id sk-live-secret-99999"),
+            )
+            .await
+            .as_deref(),
+            Some("widget HTML repeats id [redacted]")
+        );
+        assert_eq!(record_refusal(Some(&redactor), None).await, None);
+        assert_eq!(
+            record_refusal(None, Some("subagents are disabled"))
+                .await
+                .as_deref(),
+            Some("subagents are disabled")
+        );
+        let unavailable = FakeSecretRedactor {
+            secret: "sk-live-secret-99999",
+            unavailable: true,
+        };
+        let withheld = record_refusal(Some(&unavailable), Some("leaked sk-live-secret-99999"))
+            .await
+            .expect("a withheld refusal stays non-null so replay still treats the call as refused");
+        assert!(!withheld.contains("sk-live-secret-99999"));
+        assert!(withheld.contains("withheld"));
     }
 }

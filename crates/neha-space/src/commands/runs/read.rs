@@ -1571,8 +1571,77 @@ pub(crate) async fn bot_active_runs(
             })
             .collect())
     })?;
+    let plan_inputs: HashMap<Id, (bool, Option<Id>, Option<neha_record::state::WorkPlan>)> =
+        read_state(context.core.state, |state| {
+            Ok(active_runs
+                .iter()
+                .map(|(_, run, _)| {
+                    let threaded = state.is_threaded_container(run.chat);
+                    let thread = threaded.then(|| state.run_thread(run));
+                    let chat_plan = if threaded {
+                        None
+                    } else {
+                        state
+                            .chats
+                            .get(&run.chat)
+                            .and_then(|chat| chat.work_plan.clone())
+                    };
+                    (run.id, (threaded, thread, chat_plan))
+                })
+                .collect())
+        })?;
+    let mut thread_ids: Vec<Id> = plan_inputs
+        .values()
+        .filter_map(|(threaded, thread, _)| (*threaded).then_some(*thread).flatten())
+        .collect();
+    thread_ids.sort_unstable();
+    thread_ids.dedup();
+    let thread_plans: HashMap<Id, Vec<neha::record::PlanEntry>> = if thread_ids.is_empty() {
+        HashMap::new()
+    } else {
+        context
+            .core
+            .store
+            .reader()
+            .threads_by_ids(&thread_ids)
+            .await
+            .map_err(store_error)?
+            .into_iter()
+            .filter_map(|snapshot| {
+                snapshot
+                    .work_plan
+                    .map(|plan| (snapshot.thread.id, plan.entries))
+            })
+            .collect()
+    };
     let mut result_runs = Vec::with_capacity(active_runs.len());
-    for (mut item, run, _) in active_runs {
+    for (mut item, run, group) in active_runs {
+        if group == ActiveGroup::Running
+            && let Some((threaded, thread, chat_plan)) = plan_inputs.get(&run.id)
+        {
+            let entries = if run.subagent.is_some() {
+                Vec::new()
+            } else if *threaded {
+                thread
+                    .and_then(|thread| thread_plans.get(&thread).cloned())
+                    .unwrap_or_else(|| run.plan.clone())
+            } else {
+                chat_plan
+                    .as_ref()
+                    .map(|plan| plan.entries.clone())
+                    .unwrap_or_else(|| run.plan.clone())
+            };
+            if let Some(entry) = entries.iter().find(|entry| entry.state == PlanState::Doing) {
+                let title = entry.title.trim();
+                if !title.is_empty() {
+                    item.current_step_label = Some(summary::clipped(
+                        &summary::one_line(title),
+                        ACTIVE_STEP_CHARS,
+                    ));
+                    item.current_step_kind = None;
+                }
+            }
+        }
         apply_presentation(&mut item, &run, presentations.by_run.get(&run.id));
         item.can_stop = can_stop.get(&run.id).copied();
         result_runs.push(item);
@@ -2401,6 +2470,8 @@ mod tests {
                     waiting: None,
                     background: None,
                     last_message_preview: None,
+                    work_plan: None,
+                    work_plan_summary: None,
                 },
             );
         }
@@ -2709,6 +2780,7 @@ mod tests {
         run.plan = vec![PlanEntry {
             title: "Draft the outline".to_owned(),
             state: PlanState::Doing,
+            note: None,
         }];
         assert_eq!(
             current_step(&state, &run),

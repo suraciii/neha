@@ -1334,6 +1334,16 @@ fn thread_row(thread: &ThreadView) -> Result<ThreadRow, ProjectionMaterializeErr
         last_activity_seq: thread.last_activity_seq.as_i64(),
         last_run_status: "idle".to_owned(),
         archived_at: thread.archived_at.map(|at| at.as_microseconds()),
+        plan_json: thread
+            .work_plan
+            .as_ref()
+            .map(|plan| text(&plan.entries))
+            .transpose()?,
+        plan_updated_at: thread
+            .work_plan
+            .as_ref()
+            .map(|plan| plan.updated_at.as_microseconds()),
+        plan_updated_by: id(thread.work_plan.as_ref().and_then(|plan| plan.updated_by)),
     })
 }
 

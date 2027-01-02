@@ -62,3 +62,4 @@ mod ui_interaction;
 mod vault;
 mod voice_dialog;
 mod web_search;
+mod work_plan;

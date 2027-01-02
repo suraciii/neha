@@ -459,6 +459,7 @@ async fn write_bot_tasks(
                         state_history: None,
                         archived_at: None,
                         state_changed_at: None,
+                        work_plan_summary: None,
                     },
                 )
             })
@@ -2830,6 +2831,7 @@ mod tests {
             state_reason: None,
             state_history: None,
             archived_at: None,
+            work_plan_summary: None,
         }
     }
 

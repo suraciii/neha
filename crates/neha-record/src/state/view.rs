@@ -821,6 +821,82 @@ pub struct PlanProgress {
     pub total: usize,
 }
 
+/// The authoritative work progress of one work surface `(chat, thread?)`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct WorkPlan {
+    /// The whole list of steps, oldest first.
+    pub entries: Vec<PlanEntry>,
+    /// When the list was last written.
+    pub updated_at: Timestamp,
+    /// The Bot or User that last wrote it, when the surface records it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub updated_by: Option<Id>,
+}
+
+/// The compact progress summary a list or card carries for one work surface.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct WorkPlanSummary {
+    /// How many entries are done.
+    pub done: usize,
+    /// How many entries the list holds.
+    pub total: usize,
+    /// How many entries are doing now.
+    pub doing_count: usize,
+    /// The title of the first doing entry, when one is doing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub current_title: Option<String>,
+    /// The title of the first pending entry, when one is pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_title: Option<String>,
+    /// When the list was last written.
+    pub updated_at: Timestamp,
+}
+
+impl From<&WorkPlan> for WorkPlanSummary {
+    fn from(plan: &WorkPlan) -> Self {
+        Self {
+            done: plan
+                .entries
+                .iter()
+                .filter(|entry| entry.state == neha::record::PlanState::Done)
+                .count(),
+            total: plan.entries.len(),
+            doing_count: plan
+                .entries
+                .iter()
+                .filter(|entry| entry.state == neha::record::PlanState::Doing)
+                .count(),
+            current_title: plan
+                .entries
+                .iter()
+                .find(|entry| entry.state == neha::record::PlanState::Doing)
+                .map(|entry| entry.title.clone()),
+            next_title: plan
+                .entries
+                .iter()
+                .find(|entry| entry.state == neha::record::PlanState::Pending)
+                .map(|entry| entry.title.clone()),
+            updated_at: plan.updated_at,
+        }
+    }
+}
+
+impl WorkPlanSummary {
+    /// Returns the legacy progress pair, when the list holds at least one entry.
+    #[must_use]
+    pub fn progress(&self) -> Option<PlanProgress> {
+        (self.total > 0).then_some(PlanProgress {
+            done: self.done,
+            total: self.total,
+        })
+    }
+}
+
 /// One Subagent working in a Conversation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
@@ -885,6 +961,16 @@ pub struct ChatView {
     /// only the run's state.
     #[serde(default)]
     pub plan: Option<PlanProgress>,
+    /// The current work progress summary of this Chat's work surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub work_plan_summary: Option<WorkPlanSummary>,
+    /// The complete work progress of this Chat, kept in Hot state.
+    ///
+    /// The persistent columns are `chats.work_plan_json` and
+    /// `chats.work_plan_updated_at`; detail reads carry it explicitly.
+    #[serde(skip)]
+    pub work_plan: Option<WorkPlan>,
     /// Why the followed run stands aside, when it does: its screen is held by
     /// a User, or it asked the User to take control.
     ///
@@ -919,6 +1005,10 @@ pub struct ChatListEntry {
     pub active_run: Option<Id>,
     /// How far the followed run's plan has come.
     pub plan: Option<PlanProgress>,
+    /// The current work progress summary of this Chat's work surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub work_plan_summary: Option<WorkPlanSummary>,
     /// Why the followed run stands aside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<RunWaitView>,
@@ -983,6 +1073,10 @@ pub struct GroupRunSummary {
     /// The Run's plan progress, when it holds a plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<PlanProgress>,
+    /// The current work progress summary of the Thread the Run works in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub work_plan_summary: Option<WorkPlanSummary>,
     /// Whether the requesting User may stop this Run.
     ///
     /// Filled by viewer-scoped read commands from [`super::State::may_stop_run`]
@@ -1137,7 +1231,8 @@ pub struct TaskView {
     ///
     /// Read from the projection's runtime row; a record written before the
     /// column existed falls back to the Task's Thread activity or creation.
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub state_changed_at: Option<Timestamp>,
     /// The Thread it belongs to.
     pub thread: Id,
@@ -1175,6 +1270,10 @@ pub struct TaskView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub archived_at: Option<Timestamp>,
+    /// The current work progress summary of the Task's Thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub work_plan_summary: Option<WorkPlanSummary>,
 }
 
 /// One entry in a Task's state-change timeline.
@@ -1348,6 +1447,16 @@ pub struct ThreadView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub archived_at: Option<Timestamp>,
+    /// The current work progress summary of this Thread's work surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub work_plan_summary: Option<WorkPlanSummary>,
+    /// The complete work progress of this Thread, kept in Cold state.
+    ///
+    /// The persistent columns are `threads.plan_json`,
+    /// `threads.plan_updated_at`, and `threads.plan_updated_by`.
+    #[serde(skip)]
+    pub work_plan: Option<WorkPlan>,
 }
 
 /// A Thread with the state its Runs project.
@@ -1367,6 +1476,10 @@ pub struct ThreadSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub next_wake_at: Option<Timestamp>,
+    /// The complete work progress of this Thread, populated by a named detail read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub work_plan: Option<WorkPlan>,
 }
 
 /// A deleted Bot whose Group Messages remain readable.

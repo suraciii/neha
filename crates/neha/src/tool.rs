@@ -411,9 +411,17 @@ pub fn parse_plan_arguments(arguments: &str) -> Result<Vec<PlanEntry>, String> {
         // The record and the tool judge the same text: the title as the Bot
         // wrote it, before the tool trims it, and an over-limit write changes
         // nothing.
+        // A note is optional display text, so surrounding whitespace and a
+        // blank note are tolerated and normalized away; inner control
+        // characters still fail `PlanEntry::validate` after the trim.
+        let note = entry
+            .note
+            .map(|note| note.trim().to_owned())
+            .filter(|note| !note.is_empty());
         let written = PlanEntry {
             title: entry.title,
             state: entry.state,
+            note,
         };
         written.validate().map_err(|error| error.to_string())?;
         let title = written.title.trim().to_owned();
@@ -423,6 +431,7 @@ pub fn parse_plan_arguments(arguments: &str) -> Result<Vec<PlanEntry>, String> {
         entries.push(PlanEntry {
             title,
             state: written.state,
+            note: written.note,
         });
     }
 
@@ -440,6 +449,8 @@ struct PlanArguments {
 struct PlanArgumentsEntry {
     title: String,
     state: PlanState,
+    #[serde(default)]
+    note: Option<String>,
 }
 
 #[cfg(test)]

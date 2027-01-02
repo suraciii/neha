@@ -7,7 +7,7 @@ import type { DeploymentMode } from "./deployment";
 import type { FlagReason, FlagStage, LabsScope } from "./flags";
 import type { PathStyle } from "./folder";
 import type { ActionRefusalReason, ActionStatus, ApprovalApp, ApprovalMode, ApprovalReason, ApprovalScope, Author, AutomationOutcome, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RealtimeDialogKind, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillSaveReason, SkillScript, SpeechRole, SummonKind, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable, WebhookAuthMode } from "./record";
-import type { ApprovalAudienceView, ApprovalExceptionView, ApprovalReviewContext, AutomationView, BotUsage, BotView, ChatView, ComputerAccess, ComputerFeature, ComputerMcpServerConfig, ComputerUpdateCapability, ComputerUpdateStatus, ComputerView, MessageView, QuestionView, RunWaitView, StepView, TaskView, UserView } from "./state";
+import type { ApprovalAudienceView, ApprovalExceptionView, ApprovalReviewContext, AutomationView, BotUsage, BotView, ChatView, ComputerAccess, ComputerFeature, ComputerMcpServerConfig, ComputerUpdateCapability, ComputerUpdateStatus, ComputerView, MessageView, QuestionView, RunWaitView, StepView, TaskView, UserView, WorkPlan } from "./state";
 import type { BotPicture, BotResponseMode, FileSummary, LibraryPageCursor, LibraryPinKey, LibraryPinKind, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PagePublicLinkView, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel, WindowPreviewView } from "./surface";
 import type { BotTemplateSummary, TemplateSecretHit } from "./template";
 import type { ModelPricing, ProviderScope, Usage } from "./usage";
@@ -1744,6 +1744,10 @@ export type ChatOpenResult = {
  * The caller's Chat with the Bot.
  */
 chat: ChatView,
+/**
+ * The Chat's complete work progress, when it holds one.
+ */
+work_plan?: WorkPlan,
 /**
  * The User who asked.
  */
@@ -5934,6 +5938,23 @@ bot: string,
  */
 bot_name: string | null, };
 
+/**
+ * What a `work_plan_clear` cleared.
+ */
+export type WorkPlanClearResult = {
+/**
+ * The 1:1 Chat or Group/Board container.
+ */
+chat: string,
+/**
+ * The Group or Board Thread; absent for a 1:1 Chat.
+ */
+thread?: string,
+/**
+ * Always true.
+ */
+cleared: boolean, };
+
 /** The answer type of every command, keyed by the command's `name`. */
 export type CommandResultMap = {
   notification_list: NotificationListResult;
@@ -6045,6 +6066,7 @@ export type CommandResultMap = {
   group_bot_subscribe: GroupBotSubscribeResult;
   group_threads_list: Array<ThreadSummary>;
   thread_archive: ThreadArchiveResult;
+  work_plan_clear: WorkPlanClearResult;
   group_member_add: GroupMemberResult;
   group_member_remove: GroupMemberResult;
   group_leave: GroupLeaveResult;

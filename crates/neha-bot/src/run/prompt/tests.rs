@@ -166,6 +166,9 @@ fn presentation_guidance_is_static_and_scoped_to_main_runs() {
             && hosted.contains(
                 "`text` 1–2 sentence note/source—never paste a report or Page into a Card"
             )
+            && hosted.contains(
+                "never paste a report or Page into a Card (summarize, link the Page; `ask_user` for choices)"
+            )
             && hosted.contains("`ask_user` for choices")
             && hosted.contains("plain labels, no boilerplate"),
         "presentation guidance names row/meter/badge, blocks long reports in Cards, and asks for plain labels: {hosted}"
@@ -217,8 +220,12 @@ fn presentation_guidance_is_static_and_scoped_to_main_runs() {
             && ssh_prompt.contains("```vega-lite")
             && ssh_prompt.contains("Will it rain tomorrow?")
             && ssh_prompt.contains("bullet list of 3+ `label: value` facts or items")
+            && ssh_prompt.contains(
+                "never paste a long report into a Card (summarize; `ask_user` for choices)",
+            )
             && !ssh_prompt.contains("neha file put")
-            && !ssh_prompt.contains("as a Page"),
+            && !ssh_prompt.contains("as a Page")
+            && !ssh_prompt.contains("link the Page"),
         "SSH main prompt keeps Card/Mermaid/Vega-Lite guidance and omits CLI-only `neha file put` and Pages"
     );
 
@@ -1985,6 +1992,9 @@ fn every_guide_body_fits_and_names_only_real_tools() {
         // Interactive widget fields and runtime terms used by the
         // `visual-page` guide.
         "visual-page",
+        // Mermaid fenced-diagram language name used by the `visual-page`
+        // guide; it is a diagram language, not a tool.
+        "mermaid",
         "libs",
         "theme",
         "app",
@@ -6197,14 +6207,15 @@ fn prompt_enforces_strict_scope_isolation() {
 #[test]
 fn web_search_unavailable_prompt_isolates_role_authority_and_capabilities() {
     use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
-    use neha::record::{PlanEntry, PlanState};
     use neha::surface::WebSearchProviderKind;
     use neha_record::state::MemoryView;
 
     let mut base = fixture(false, false);
-    base.state.runs.get_mut(&base.run).unwrap().plan = vec![PlanEntry {
+    // A historical Run plan must not re-enter the static system prompt.
+    base.state.runs.get_mut(&base.run).unwrap().plan = vec![neha::record::PlanEntry {
         title: "Check prices".to_owned(),
-        state: PlanState::Doing,
+        state: neha::record::PlanState::Doing,
+        note: None,
     }];
     let note = MemoryView {
         memory: Id::new(),
@@ -6286,10 +6297,17 @@ fn web_search_unavailable_prompt_isolates_role_authority_and_capabilities() {
     let mem_pos = ordinary
         .find("Prefer metric units.")
         .expect("dynamic memory");
-    let plan_pos = ordinary.find("Check prices").expect("dynamic plan");
     assert!(
-        ws_pos < mem_pos && mem_pos < plan_pos,
-        "static web search capability note precedes dynamic memory and plan"
+        ws_pos < mem_pos,
+        "static web search capability note precedes dynamic memory"
+    );
+    assert!(
+        !ordinary.contains("Check prices") && !ordinary.contains("Your plan for this request"),
+        "the retired per-run plan section stays out of the static prompt"
+    );
+    assert!(
+        ordinary.contains("track milestones with `plan` (mark done) and surface blockers early"),
+        "the static tool guidance keeps its plan sentence"
     );
 
     // 2. Member without config authority: asks an Admin, mentions SearXNG base URL,
@@ -7883,7 +7901,7 @@ fn a_subagent_later_turn_leaves_the_users_words_out() {
 }
 
 #[test]
-fn a_stopped_subagent_history_keeps_error_and_plan_progress_within_two_kib() {
+fn a_stopped_subagent_history_keeps_its_error_within_two_kib_and_drops_plan_progress() {
     let (owner, bot, chat, subagent, earlier_message, message) = (
         Id::new(),
         Id::new(),
@@ -7906,18 +7924,17 @@ fn a_stopped_subagent_history_keeps_error_and_plan_progress_within_two_kib() {
         "I stopped this run at its next safe point because it reached its Action limit: actions used: 1000 (limit: 1000)."
             .to_owned(),
     );
+    // A historical Subagent plan is never rendered into the fallback summary.
     prior.plan = vec![
         neha::record::PlanEntry {
             title: "Read the spec".to_owned(),
             state: neha::record::PlanState::Done,
+            note: None,
         },
         neha::record::PlanEntry {
             title: "Write the code".to_owned(),
             state: neha::record::PlanState::Doing,
-        },
-        neha::record::PlanEntry {
-            title: "Run the gates".to_owned(),
-            state: neha::record::PlanState::Pending,
+            note: None,
         },
     ];
     let current = subagent_run(chat, bot, owner, subagent, message, 10, "Second input.");
@@ -7929,16 +7946,20 @@ fn a_stopped_subagent_history_keeps_error_and_plan_progress_within_two_kib() {
         "{summary}"
     );
     assert!(summary.contains("Action limit"), "{summary}");
-    assert!(summary.contains("- [done] Read the spec"), "{summary}");
-    assert!(summary.contains("- [doing] Write the code"), "{summary}");
-    assert!(summary.contains("- [pending] Run the gates"), "{summary}");
+    assert!(!summary.contains("Plan progress:"), "{summary}");
+    assert!(!summary.contains("Read the spec"), "{summary}");
     assert!(summary.len() <= 2048, "{}", summary.len());
 
-    let mut long_prior = prior.clone();
+    let mut long_prior = prior;
+    long_prior.error = Some(format!(
+        "I stopped this run at its next safe point because it reached its Action limit: {}",
+        "x".repeat(4096)
+    ));
     long_prior.plan = (0..32)
         .map(|index| neha::record::PlanEntry {
             title: format!("Step {index} {}", "x".repeat(180)),
             state: neha::record::PlanState::Doing,
+            note: None,
         })
         .collect();
     let snapshot = subagent_snapshot(&current, vec![long_prior], Vec::new());
@@ -7949,16 +7970,21 @@ fn a_stopped_subagent_history_keeps_error_and_plan_progress_within_two_kib() {
         summary.starts_with("(the earlier run stopped before a final answer: "),
         "{summary}"
     );
-    assert!(
-        summary.contains("actions used: 1000 (limit: 1000)."),
-        "{summary}"
-    );
-    assert!(summary.contains("Plan progress:"), "{summary}");
+    assert!(summary.contains("Action limit"), "{summary}");
+    assert!(!summary.contains("Plan progress:"), "{summary}");
+    assert!(!summary.contains("Step 0"), "{summary}");
     assert!(!summary.contains(": )"), "{summary}");
 
-    let mut empty_prior = prior;
-    empty_prior.error = None;
-    empty_prior.plan = Vec::new();
+    let mut empty_prior = subagent_run(
+        chat,
+        bot,
+        owner,
+        subagent,
+        earlier_message,
+        5,
+        "First input.",
+    );
+    empty_prior.status = RunStatus::Failed;
     let snapshot = subagent_snapshot(&current, vec![empty_prior], Vec::new());
     let history = super::subagent_history_from_snapshot(&snapshot, &current);
     assert_eq!(
@@ -8038,7 +8064,7 @@ fn a_short_delivery_keeps_its_whole_answer_and_never_cuts_the_header() {
 }
 
 #[test]
-fn a_budget_failed_subagent_delivery_keeps_plan_progress_and_continue_hint() {
+fn a_budget_failed_subagent_delivery_keeps_the_continue_hint_without_plan_progress() {
     let mut run = finished_subagent("Migration report", "");
     run.status = RunStatus::Failed;
     run.error_code = Some("budget_exceeded".to_owned());
@@ -8050,10 +8076,12 @@ fn a_budget_failed_subagent_delivery_keeps_plan_progress_and_continue_hint() {
         neha::record::PlanEntry {
             title: "Read the spec".to_owned(),
             state: neha::record::PlanState::Done,
+            note: None,
         },
         neha::record::PlanEntry {
             title: "Write the code".to_owned(),
             state: neha::record::PlanState::Doing,
+            note: None,
         },
     ];
     let delivery = delivery_text(&run);
@@ -8068,9 +8096,9 @@ fn a_budget_failed_subagent_delivery_keeps_plan_progress_and_continue_hint() {
         ),
         "{delivery}"
     );
-    assert!(delivery.contains("Plan progress:"), "{delivery}");
-    assert!(delivery.contains("- [done] Read the spec"), "{delivery}");
-    assert!(delivery.contains("- [doing] Write the code"), "{delivery}");
+    assert!(!delivery.contains("Plan progress:"), "{delivery}");
+    assert!(!delivery.contains("Read the spec"), "{delivery}");
+    assert!(!delivery.contains("Write the code"), "{delivery}");
 
     // An older record with only the fixed budget sentence still gets the hint.
     let mut legacy = run.clone();
@@ -8463,6 +8491,7 @@ fn task_context_covers_five_states_and_appends_without_mutating_prefix() {
         state_history: None,
         archived_at: None,
         state_changed_at: None,
+        work_plan_summary: None,
     };
 
     let draft = format_task_context(&make_task(TaskState::Draft, Some("Mobile\ndetails")))
@@ -8620,6 +8649,7 @@ fn task_reminder_state_fires_at_interval_skips_when_updated_and_reanchors_on_com
         state_history: None,
         archived_at: None,
         state_changed_at: None,
+        work_plan_summary: None,
     };
 
     let mut tracker = TaskReminderState::new(3, Some(Seq::from_i64(10).expect("seq")));
@@ -8637,6 +8667,10 @@ fn task_reminder_state_fires_at_interval_skips_when_updated_and_reanchors_on_com
     assert!(reminder.contains("\"Design\\npolish\""));
     assert!(reminder.contains("state=\"in_progress\""));
     assert!(reminder.contains("Refine `title` only if the goal shifted."));
+    assert!(
+        reminder.contains("Keep `plan` in sync: update the step state and `note`"),
+        "{reminder}"
+    );
     assert!(reminder.contains("do not save it to Memory or Skills"));
     assert!(!tracker.should_check());
 
@@ -8827,7 +8861,11 @@ fn first_turn_base_system_prompt_stays_within_budget_and_owns_vault_schema_once(
     // graduated `present_widget` to GA and measured 6,313 chars (+129 for
     // the always-on widget sentence); PR-B added node selection, anti-long-text
     // guidance, chart routing, and plain-label guidance and measured 6,578
-    // chars (+265); the ceiling stays 6,600.
+    // chars (+265); PR-C split the SSH-only Page clause and merged the repeated
+    // row/meter/badge list, measuring 6,556 chars (-22; 44 chars headroom) for
+    // the base prompt and 5,166 chars for the SSH prompt; the ceiling stays
+    // 6,600. Work-progress PR 1 retires the dynamic per-Run plan prompt; this
+    // fixture never carried a plan, so the measured count is unchanged.
     const FIRST_TURN_BASE_PROMPT_CHAR_CEILING: usize = 6_600;
 
     let base = fixture(false, false);
@@ -8860,6 +8898,154 @@ fn first_turn_base_system_prompt_stays_within_budget_and_owns_vault_schema_once(
     assert!(SPACE_MANAGEMENT_PROMPT.contains("space_list_capabilities"));
     assert!(SPACE_MANAGEMENT_PROMPT.contains("external-service/Plugin"));
     assert!(SPACE_MANAGEMENT_PROMPT.contains("15 hits"));
+}
+
+#[test]
+fn current_progress_anchor_formats_notes_and_stays_within_budget() {
+    use neha_record::state::WorkPlan;
+
+    let plan = |entries| WorkPlan {
+        entries,
+        updated_at: Timestamp::UNIX_EPOCH,
+        updated_by: Some(Id::new()),
+    };
+    let empty = plan(Vec::new());
+    assert_eq!(format_current_progress(&empty), None);
+
+    let long_note = "x".repeat(100);
+    let entries = vec![
+        neha::record::PlanEntry {
+            title: "Read the logs".to_owned(),
+            state: neha::record::PlanState::Done,
+            note: Some("found the cause".to_owned()),
+        },
+        neha::record::PlanEntry {
+            title: "Ship the fix".to_owned(),
+            state: neha::record::PlanState::Doing,
+            note: Some(long_note),
+        },
+        neha::record::PlanEntry {
+            title: "Watch the deploy".to_owned(),
+            state: neha::record::PlanState::Pending,
+            note: None,
+        },
+    ];
+    let text = format_current_progress(&plan(entries)).expect("a non-empty plan");
+    assert!(text.starts_with(CURRENT_PROGRESS_PREFIX), "{text}");
+    assert!(
+        text.contains("- [done] Read the logs — found the cause"),
+        "{text}"
+    );
+    assert!(text.contains("- [doing] Ship the fix — "), "{text}");
+    assert!(
+        text.contains(&format!("{}…", "x".repeat(MAX_PROGRESS_NOTE_CHARS - 1))),
+        "the note is clipped to its character limit with an ellipsis: {text}"
+    );
+    assert!(
+        !text.contains(&"x".repeat(MAX_PROGRESS_NOTE_CHARS + 1)),
+        "{text}"
+    );
+    assert!(text.contains("- [pending] Watch the deploy"), "{text}");
+    assert!(text.chars().count() <= MAX_CURRENT_PROGRESS_CHARS);
+
+    // Over the ceiling, notes drop first and then entries with an omission
+    // marker; the anchor never exceeds the budget.
+    let crowded = plan(
+        (0..32)
+            .map(|index| neha::record::PlanEntry {
+                title: format!("Step {index} {}", "y".repeat(80)),
+                state: neha::record::PlanState::Pending,
+                note: Some("evidence ".repeat(30)),
+            })
+            .collect(),
+    );
+    let text = format_current_progress(&crowded).expect("a crowded plan");
+    assert!(
+        text.chars().count() <= MAX_CURRENT_PROGRESS_CHARS,
+        "{}",
+        text.chars().count()
+    );
+    assert!(text.contains("… and "), "{text}");
+    assert!(
+        !text.contains("evidence evidence"),
+        "notes are dropped before entries: {text}"
+    );
+    assert!(text.starts_with(CURRENT_PROGRESS_PREFIX), "{text}");
+}
+
+#[test]
+fn append_current_progress_keeps_the_trailing_anchor_idempotent_and_cache_friendly() {
+    let note = "[Current progress]\n- [doing] Ship the fix";
+    let mut history = vec![
+        LoopMessage::user("Earlier question".to_owned()),
+        LoopMessage::assistant("Earlier answer".to_owned()),
+        LoopMessage::user("Continue".to_owned()),
+    ];
+    append_current_progress(&mut history, Some(note));
+    append_current_progress(&mut history, Some(note));
+    assert_eq!(history.len(), 3);
+    assert_eq!(history[0].content.as_deref(), Some("Earlier question"));
+    assert_eq!(
+        history[2].content.as_deref().unwrap().matches(note).count(),
+        1
+    );
+    assert!(
+        history[2]
+            .content
+            .as_deref()
+            .unwrap()
+            .starts_with("Continue\n\n")
+    );
+
+    let mut assistant_tail = vec![
+        LoopMessage::user("Original prompt".to_owned()),
+        LoopMessage::assistant("Working...".to_owned()),
+    ];
+    append_current_progress(&mut assistant_tail, Some(note));
+    assert_eq!(assistant_tail.len(), 3);
+    assert_eq!(
+        assistant_tail[0].content.as_deref(),
+        Some("Original prompt")
+    );
+    assert_eq!(assistant_tail[2].content.as_deref(), Some(note));
+    assert_eq!(assistant_tail[2].role, LoopRole::User);
+}
+
+#[test]
+fn current_progress_anchor_strips_stale_blocks_and_keeps_neighbouring_notes() {
+    let note = "[Current progress]\n- [doing] Fresh";
+    let mut summary = LoopMessage::user("Summary of earlier messages:");
+    append_current_progress_to_message(&mut summary, note);
+    append_current_progress_to_message(&mut summary, note);
+    assert_eq!(
+        summary.content.as_deref(),
+        Some("Summary of earlier messages:\n\n[Current progress]\n- [doing] Fresh")
+    );
+
+    // A retained turn loses only the progress block, keeping the rest.
+    let mut retained = LoopMessage::user(
+        "second question\n\n[Current progress]\n- [doing] Stale\n\n[Referenced threads]\n- thread"
+            .to_owned(),
+    );
+    assert!(strip_current_progress_from_message(&mut retained));
+    assert_eq!(
+        retained.content.as_deref(),
+        Some("second question\n\n[Referenced threads]\n- thread")
+    );
+    assert!(!strip_current_progress_from_message(&mut retained));
+
+    // A turn that held only the anchor becomes empty.
+    let mut only = LoopMessage::user("[Current progress]\n- [doing] Stale".to_owned());
+    assert!(strip_current_progress_from_message(&mut only));
+    assert_eq!(only.content.as_deref(), Some(""));
+
+    // Assistant turns are never edited.
+    let mut assistant = LoopMessage::assistant("[Current progress]\n- [doing] Stale".to_owned());
+    assert!(!strip_current_progress_from_message(&mut assistant));
+    assert_eq!(
+        assistant.content.as_deref(),
+        Some("[Current progress]\n- [doing] Stale")
+    );
 }
 
 #[test]
@@ -8940,28 +9126,6 @@ fn present_widget_is_offered_to_main_runs_and_stripped_for_plain_text() {
             .any(|tool| tool.name == neha_loop::tools::PRESENT_WIDGET),
         "Subagents never receive present_widget"
     );
-}
-
-#[test]
-fn plan_prompt_reads_the_hot_runs_plan() {
-    use neha::record::{PlanEntry, PlanState};
-
-    let mut fixture = fixture(false, false);
-    let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
-    assert_eq!(plan_prompt(&state, fixture.run), None);
-    fixture
-        .state
-        .hot_mut()
-        .runs
-        .get_mut(&fixture.run)
-        .unwrap()
-        .plan = vec![PlanEntry {
-        title: "Check prices".to_owned(),
-        state: PlanState::Doing,
-    }];
-    let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
-    let section = plan_prompt(&state, fixture.run).expect("the plan section");
-    assert!(section.contains("- doing: Check prices"), "{section}");
 }
 
 #[test]
@@ -10520,7 +10684,7 @@ fn six_consecutive_tool_runs_keep_a_strictly_monotonic_prefix() {
 
 #[test]
 fn prompt_parts_keep_the_static_prefix_byte_identical_when_dynamic_sections_change() {
-    use neha::record::{PlanEntry, PlanState};
+    use crate::run::UnavailableMcp;
     use neha_record::state::MemoryView;
 
     for subagent in [false, true] {
@@ -10607,20 +10771,13 @@ fn prompt_parts_keep_the_static_prefix_byte_identical_when_dynamic_sections_chan
         );
         assert_ne!(with_memory.text, base.text);
 
-        fixture
-            .state
-            .hot_mut()
-            .runs
-            .get_mut(&fixture.run)
-            .unwrap()
-            .plan = vec![PlanEntry {
-            title: "Check prices".to_owned(),
-            state: PlanState::Doing,
+        let unavailable = [UnavailableMcp {
+            server_name: "docs".to_owned(),
+            reason: "auth_required",
+            detail: None,
         }];
-        let planned_shared =
-            neha_record::state::SharedState::from_state(fixture.state.hot().clone());
-        let with_plan = prompt_parts_for_with_previews_and_memories_and_capabilities(
-            &planned_shared,
+        let with_unavailable = prompt_parts_for_with_previews_and_memories_and_capabilities(
+            &shared,
             "Scout",
             fixture.bot,
             fixture.chat,
@@ -10628,19 +10785,23 @@ fn prompt_parts_keep_the_static_prefix_byte_identical_when_dynamic_sections_chan
             fixture.owner,
             "",
             "",
-            &[],
+            &unavailable,
             None,
-            std::slice::from_ref(&memory),
+            &[],
             PromptCapabilities::default(),
         );
-        let plan_static = with_plan
+        let unavailable_static = with_unavailable
             .static_bytes
-            .expect("a prompt with a plan has a boundary");
+            .expect("a prompt with an unavailable MCP has a boundary");
         assert_eq!(
-            &with_plan.text[..plan_static],
+            &with_unavailable.text[..unavailable_static],
             &base.text[..base_static],
-            "adding a plan changes only the dynamic tail (subagent={subagent})"
+            "adding an unavailable MCP changes only the dynamic tail (subagent={subagent})"
         );
-        assert_ne!(with_plan.text, with_memory.text);
+        assert_eq!(
+            unavailable_static, base_static,
+            "an unavailable MCP does not move the static boundary (subagent={subagent})"
+        );
+        assert_ne!(with_unavailable.text, base.text);
     }
 }

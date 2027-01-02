@@ -8,7 +8,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 
 | Subdomain | Kind | Problem | Context and what it owns |
 | --- | --- | --- | --- |
-| Bot | Core | Handing work to an intimate teammate that remembers how you work, keeps working while you are away, and drives specialist tools on your behalf | Bot: Bot (Bot Conversation, Approval rule, Approval exception, Memory entry, the Bot's own Skills, Automation), Run (Step, Plan, Action), Approval |
+| Bot | Core | Handing work to an intimate teammate that remembers how you work, keeps working while you are away, and drives specialist tools on your behalf | Bot: Bot (Bot Conversation, Approval rule, Approval exception, Memory entry, the Bot's own Skills, Automation), Run (Step, Action), Plan, Approval |
 | Computer | Core | Letting a Bot act on a machine its owner controls—running commands, software, long-running processes, and specialist tools—under the owner's permission | Computer: Computer (Working directory, credential, Local and SSH execution policy, Computer MCP servers), Screen |
 | Messaging | Core | Getting words, Files, and Cards to the other side, and seeing what happened while away | Messaging: Chat, Group, Message (File, Card), Notification |
 | Board | Core | Organizing a multi-track or long-horizon undertaking in one solo or shared place, opened only when conversation is not enough | Board: Board (Grants, Canvas, Tasks, Library, archive state, claimants), Task (state, active run, dependencies), Handoff; the Board context schedules every Task, including Tasks on Group Threads |
@@ -288,7 +288,7 @@ A checkpoint in a Run: one Model call and the Actions it requested. A Run resume
 _Avoid_: iteration, cycle, phase
 
 **Plan**:
-The flat list of lines a Bot keeps for one Run, each with a title and a state (`pending`, `doing`, or `done`). A Plan is not a Task and does not outlive its Run.
+The flat list of steps a Bot keeps for one work surface (a Chat or a Thread, including a Board Task Thread), each with a title, a state (`pending`, `doing`, or `done`), and an optional short `note` recording its result or current clue. A Plan persists across Runs and is visible to every reader of that surface; a Subagent does not keep one. A Plan is not a Task, and a Task-bound Thread shares the Task's single Plan.
 _Avoid_: todo, task list, checklist, roadmap
 
 **Action**:

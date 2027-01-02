@@ -909,6 +909,12 @@ pub(crate) async fn finish_run(
         &history_snapshot,
     ))
     .await;
+    let current_progress = Box::pin(neha_bot::run::load_current_progress(
+        store.backend(),
+        state,
+        &history_snapshot,
+    ))
+    .await;
     let referenced_threads = if pending.subagent.is_none()
         && !matches!(
             pending.origin,
@@ -961,6 +967,7 @@ pub(crate) async fn finish_run(
         &interrupted_context,
     );
     neha_bot::run::append_task_context(&mut history, task_context.as_deref());
+    neha_bot::run::append_current_progress(&mut history, current_progress.as_deref());
     neha_bot::run::append_hosted_computer_availability(&mut history, hosted_availability);
     neha_bot::run::append_referenced_threads_note(&mut history, referenced_threads.as_deref());
     // The prior trace taint must reach Hot state before the tool offer and
@@ -1155,6 +1162,7 @@ pub(crate) async fn finish_run(
         &interrupted_context,
     );
     neha_bot::run::append_task_context(&mut history, task_context.as_deref());
+    neha_bot::run::append_current_progress(&mut history, current_progress.as_deref());
     neha_bot::run::append_hosted_computer_availability(&mut history, hosted_availability);
     neha_bot::run::append_referenced_threads_note(&mut history, referenced_threads.as_deref());
     // A compacted Conversation can still answer the latest Message from its

@@ -980,6 +980,18 @@ fn draft(kind: EventKind) -> EventDraft {
             }),
         )
         .acting(user),
+        EventKind::PlanUpdated => EventDraft::new(
+            kind,
+            Author::Bot(Id::new()),
+            serde_json::json!({
+                "chat": Id::new(),
+                "run": Id::new(),
+                "step": 1,
+                "call": "call-1",
+                "entries": [{"title": "a line", "state": "done", "note": "done it"}],
+            }),
+        )
+        .acting(user),
         EventKind::VaultRequested => EventDraft::new(
             kind,
             Author::Bot(Id::new()),
@@ -2504,6 +2516,264 @@ async fn reasoning_previews_with_a_nul_are_not_returned() {
 
     pool.close().await;
     store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn work_plan_events_project_into_thread_and_chat_columns() {
+    let (_dir, db_path, store) = open().await;
+    let projected = store.open_projected().await.unwrap();
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    let group_root = Id::new();
+    let chat_root = Id::new();
+    let thread_run = Id::new();
+    let chat_run = Id::new();
+    let thread_command = Id::new();
+    let chat_command = Id::new();
+    let thread_entries = serde_json::json!([
+        {"title": "Read the logs", "state": "done", "note": "found the cause"},
+        {"title": "Ship the fix", "state": "doing"},
+    ]);
+    let chat_entries = serde_json::json!([
+        {"title": "Draft the reply", "state": "doing", "note": "waiting on tests"}
+    ]);
+    let bot_draft = |kind: EventKind, data: serde_json::Value| {
+        EventDraft::new(kind, Author::Bot(bot), data).acting(owner)
+    };
+    let user_draft =
+        |kind: EventKind, data: serde_json::Value| EventDraft::new(kind, Author::User(owner), data);
+    for events in [
+        vec![
+            user_draft(
+                EventKind::UserJoined,
+                serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            user_draft(
+                EventKind::ComputerCreated,
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/work-progress",
+                }),
+            ),
+            user_draft(
+                EventKind::BotCreated,
+                serde_json::json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+            ),
+            user_draft(
+                EventKind::ChatCreated,
+                serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+            ),
+            user_draft(
+                EventKind::GroupCreated,
+                serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+            ),
+            user_draft(
+                EventKind::GroupMemberAdded,
+                serde_json::json!({
+                    "group": group,
+                    "member": {"kind": "bot", "id": bot},
+                    "added_by": owner,
+                }),
+            ),
+            user_draft(
+                EventKind::MessageAdded,
+                serde_json::json!({"message": group_root, "chat": group, "text": "start"}),
+            ),
+            user_draft(
+                EventKind::MessageAdded,
+                serde_json::json!({"message": chat_root, "chat": chat, "text": "hello"}),
+            ),
+        ],
+        vec![
+            bot_draft(
+                EventKind::RunQueued,
+                serde_json::json!({
+                    "run": thread_run,
+                    "chat": group,
+                    "bot": bot,
+                    "command": thread_command,
+                    "message": group_root,
+                }),
+            ),
+            bot_draft(
+                EventKind::RunStarted,
+                serde_json::json!({
+                    "run": thread_run,
+                    "chat": group,
+                    "bot": bot,
+                    "command": thread_command,
+                    "message": group_root,
+                }),
+            ),
+            bot_draft(
+                EventKind::RunReply,
+                serde_json::json!({
+                    "run": thread_run,
+                    "step": 1,
+                    "content": "Working.",
+                    "calls": [{
+                        "call": "plan-call",
+                        "tool": neha::tool::PLAN,
+                        "arguments": {"entries": thread_entries},
+                    }],
+                }),
+            ),
+            bot_draft(
+                EventKind::PlanUpdated,
+                serde_json::json!({
+                    "chat": group,
+                    "thread": group_root,
+                    "run": thread_run,
+                    "step": 1,
+                    "call": "plan-call",
+                    "entries": thread_entries,
+                }),
+            ),
+            bot_draft(
+                EventKind::RunQueued,
+                serde_json::json!({
+                    "run": chat_run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": chat_command,
+                    "message": chat_root,
+                }),
+            ),
+            bot_draft(
+                EventKind::RunStarted,
+                serde_json::json!({
+                    "run": chat_run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": chat_command,
+                    "message": chat_root,
+                }),
+            ),
+            bot_draft(
+                EventKind::RunReply,
+                serde_json::json!({
+                    "run": chat_run,
+                    "step": 1,
+                    "content": "Working.",
+                    "calls": [{
+                        "call": "plan-call",
+                        "tool": neha::tool::PLAN,
+                        "arguments": {"entries": chat_entries},
+                    }],
+                }),
+            ),
+            bot_draft(
+                EventKind::PlanUpdated,
+                serde_json::json!({
+                    "chat": chat,
+                    "run": chat_run,
+                    "step": 1,
+                    "call": "plan-call",
+                    "entries": chat_entries,
+                }),
+            ),
+        ],
+    ] {
+        projected
+            .append(AppendRequest::new(Id::new(), "fingerprint", events))
+            .await
+            .unwrap();
+    }
+
+    let mut connection = connect_raw(&db_path).await;
+    let thread: (Option<String>, Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT plan_json, plan_updated_at, plan_updated_by FROM threads WHERE thread_id = ?",
+    )
+    .bind(group_root.to_string())
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(thread.0.as_deref().unwrap()).unwrap(),
+        thread_entries
+    );
+    assert!(thread.1.is_some(), "a Thread plan write records its time");
+    assert_eq!(thread.2.as_deref(), Some(bot.to_string().as_str()));
+    let chat_row: (Option<String>, Option<i64>) =
+        sqlx::query_as("SELECT work_plan_json, work_plan_updated_at FROM chats WHERE chat_id = ?")
+            .bind(chat.to_string())
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(chat_row.0.as_deref().unwrap()).unwrap(),
+        chat_entries
+    );
+    assert!(chat_row.1.is_some(), "a Chat plan write records its time");
+    connection.close().await.unwrap();
+
+    // A User clear names no Run and clears both surfaces once their Runs end.
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "fingerprint",
+            vec![
+                bot_draft(
+                    EventKind::RunFinished,
+                    serde_json::json!({
+                        "run": thread_run,
+                        "status": "succeeded",
+                        "reply": null,
+                        "usage": null,
+                    }),
+                ),
+                bot_draft(
+                    EventKind::RunFinished,
+                    serde_json::json!({
+                        "run": chat_run,
+                        "status": "succeeded",
+                        "reply": null,
+                        "usage": null,
+                    }),
+                ),
+                user_draft(
+                    EventKind::PlanUpdated,
+                    serde_json::json!({
+                        "chat": group,
+                        "thread": group_root,
+                        "entries": [],
+                    }),
+                ),
+                user_draft(
+                    EventKind::PlanUpdated,
+                    serde_json::json!({"chat": chat, "entries": []}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    let mut connection = connect_raw(&db_path).await;
+    let thread: (Option<String>, Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT plan_json, plan_updated_at, plan_updated_by FROM threads WHERE thread_id = ?",
+    )
+    .bind(group_root.to_string())
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(thread, (None, None, None));
+    let chat_row: (Option<String>, Option<i64>) =
+        sqlx::query_as("SELECT work_plan_json, work_plan_updated_at FROM chats WHERE chat_id = ?")
+            .bind(chat.to_string())
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(chat_row, (None, None));
 }
 
 #[tokio::test]

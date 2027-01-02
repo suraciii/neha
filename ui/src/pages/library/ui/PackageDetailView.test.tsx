@@ -393,7 +393,7 @@ describe("PackageDetailView", () => {
     expect(onUpdate).toHaveBeenCalledWith("g1");
   });
 
-  it("reads tools on demand and separates connected, disconnected, and empty servers", () => {
+  it("reads tools on demand and lists only connected servers in the tools section", async () => {
     const { view, onLoadTools, onSignIn } = renderPage({
       serverTools: {
         s2: {
@@ -408,17 +408,26 @@ describe("PackageDetailView", () => {
     expect(onLoadTools).toHaveBeenCalledWith("s2", false);
     expect(onLoadTools).toHaveBeenCalledWith("s3", false);
     const tools = element(view, '[data-group="tools"]');
-    expect(tools.textContent).toContain("Sign in to view this server's tools.");
+    expect(tools.querySelector('[data-tool-server="s2"]')).toBeNull();
+    expect(tools.textContent).not.toContain("Sign in to view this server's tools.");
     expect(tools.textContent).toContain("This server offers no tools.");
-    const signIn = [...tools.querySelectorAll("button")].find(
+    const connections = element(view, '[data-group="connections"]');
+    await waitFor(() =>
+      expect(
+        [...connections.querySelectorAll("button")].some(
+          (known) => known.textContent?.trim() === "Sign in",
+        ),
+      ).toBe(true),
+    );
+    const signIn = [...connections.querySelectorAll("button")].find(
       (known) => known.textContent?.trim() === "Sign in",
     );
-    if (!signIn) throw new Error("no tool Sign in button");
+    if (!signIn) throw new Error("no Sign in button in Connections");
     flush(() => fireEvent.click(signIn));
     expect(onSignIn).toHaveBeenCalledWith("s2");
   });
 
-  it("hides the tool Sign in button when discovery requires a preconfigured OAuth client", async () => {
+  it("keeps discovery-required OAuth clients out of the tools section and opens the token form", async () => {
     const onOAuthInfo = vi.fn(async () => ({
       server: "s2",
       url: "https://mcp.example.com/reports",
@@ -432,18 +441,21 @@ describe("PackageDetailView", () => {
     const { view, onSignIn } = renderPage({ onOAuthInfo });
 
     await waitFor(() => expect(onOAuthInfo).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect(view.container.textContent).toContain(t("plugins.tools.tokenPreferred")),
-    );
-    const tools = element(view, '[data-group="tools"]');
-    expect(tools.textContent).toContain("Connect with an access token in Connections above.");
+    await waitFor(() => expect(view.queryByLabelText(t("integrations.token"))).toBeTruthy());
+    expect(view.container.querySelector('[data-tool-server="s2"]')).toBeNull();
     expect(view.queryByRole("button", { name: "Sign in to Reports" })).toBeNull();
     // The connection section hides its Sign in button and opens the token form.
     expect(view.getByLabelText(t("integrations.token"))).toBeTruthy();
+    const connections = element(view, '[data-group="connections"]');
+    expect(
+      [...connections.querySelectorAll("button")].some(
+        (known) => known.textContent?.trim() === "Sign in",
+      ),
+    ).toBe(false);
     expect(onSignIn).not.toHaveBeenCalled();
   });
 
-  it("keeps the tool Sign in button when OAuth sign-in is ready", async () => {
+  it("keeps Sign in in the connections section when OAuth sign-in is ready", async () => {
     const onOAuthInfo = vi.fn(async () => ({
       server: "s2",
       url: "https://mcp.example.com/reports",
@@ -456,15 +468,21 @@ describe("PackageDetailView", () => {
     const { view, onSignIn } = renderPage({ onOAuthInfo });
 
     await waitFor(() => expect(onOAuthInfo).toHaveBeenCalledTimes(1));
-    const signIn = view.getByRole("button", { name: "Sign in to Reports" });
-    expect(element(view, '[data-group="tools"]').contains(signIn)).toBe(true);
+    await waitFor(() => expect(maybeButton(view, "Sign in")).toBeTruthy());
+    const signIn = button(view, "Sign in");
+    expect(element(view, '[data-group="connections"]').contains(signIn)).toBe(true);
+    expect(view.container.querySelector('[data-tool-server="s2"]')).toBeNull();
     flush(() => fireEvent.click(signIn));
     expect(onSignIn).toHaveBeenCalledWith("s2");
     expect(view.queryByLabelText(t("integrations.token"))).toBeNull();
   });
 
-  it("distinguishes unreachable and failed servers and lets the reader retry", () => {
+  it("shows failed connections and lets the reader retry without duplicate tool banners", () => {
     const { view, onRetry } = renderPage({
+      servers: [
+        { ...server, connected: false, credential: "none", reason: "unreachable" },
+        { ...stdioServer, connected: false, credential: "none", reason: "failed" },
+      ],
       serverTools: {
         s2: {
           status: "error",
@@ -479,23 +497,82 @@ describe("PackageDetailView", () => {
       },
     });
 
-    const unreachable = element(view, '[data-tool-server="s2"]');
-    const failed = element(view, '[data-tool-server="s3"]');
+    expect(view.container.querySelector('[data-group="tools"]')).toBeNull();
+    const unreachable = element(view, '[data-connection-server="s2"]');
+    const failed = element(view, '[data-connection-server="s3"]');
+    expect(unreachable.textContent).toContain("Connection failed");
+    expect(failed.textContent).toContain("Connection failed");
     expect(unreachable.textContent).toContain(
-      "This server cannot be reached. Check the address and try again.",
+      "The server could not be reached. Check the address and try again.",
     );
-    expect(failed.textContent).toContain("The server connection failed. Try again.");
+    expect(failed.textContent).toContain(
+      "The server could not be reached. Check the address and try again.",
+    );
     const retryUnreachable = [...unreachable.querySelectorAll("button")].find(
       (known) => known.textContent?.trim() === "Try again",
     );
     const retryFailed = [...failed.querySelectorAll("button")].find(
       (known) => known.textContent?.trim() === "Try again",
     );
-    if (!retryUnreachable || !retryFailed) throw new Error("no tool retry button");
+    if (!retryUnreachable || !retryFailed) throw new Error("no retry button in Connections");
     flush(() => fireEvent.click(retryUnreachable));
     flush(() => fireEvent.click(retryFailed));
     expect(onRetry).toHaveBeenCalledWith("s2");
     expect(onRetry).toHaveBeenCalledWith("s3");
+  });
+
+  it("hides the tool count when the tools read reports the server unconnected", () => {
+    const { view } = renderPage({
+      servers: [connectedServer],
+      serverTools: {
+        s2: {
+          status: "ready",
+          result: { server: "s2", connected: false, tools: [], reason: "unreachable" },
+          error: null,
+        },
+      },
+    });
+    const tools = element(view, '[data-group="tools"]');
+    expect(tools.textContent).toContain("Connect this server to view its tools.");
+    expect(tools.textContent).not.toContain("0 tools");
+  });
+
+  it("keeps recovery actions for a failed server that still has a personal credential", async () => {
+    const personalFailed: McpServer = {
+      ...server,
+      connected: false,
+      credential: "user",
+      reason: "failed",
+    };
+    const onOAuthInfo = vi.fn(async () => null);
+    const { view, onSignIn, onRetry } = renderPage({
+      servers: [personalFailed],
+      serverTools: {},
+      onOAuthInfo,
+    });
+    const connections = element(view, '[data-group="connections"]');
+    expect(connections.textContent).toContain("Connection failed");
+    expect(button(view, "Try again")).toBeTruthy();
+    expect(button(view, "Sign in again")).toBeTruthy();
+    expect(button(view, "Replace token")).toBeTruthy();
+    expect(button(view, "Disconnect Reports")).toBeTruthy();
+
+    flush(() => fireEvent.click(button(view, "Sign in again")));
+    await waitFor(() => expect(onSignIn).toHaveBeenCalledWith("s2"));
+    flush(() => fireEvent.click(button(view, "Replace token")));
+    expect(element(view, 'input[name="connection_token_s2"]')).toBeTruthy();
+
+    const secondary = element(view, "[data-connection-secondary]");
+    const oauthToggle = [...secondary.querySelectorAll("button")].find(
+      (known) => known.textContent?.trim() === "OAuth client settings",
+    );
+    if (!oauthToggle) throw new Error("no OAuth client settings entry");
+    flush(() => fireEvent.click(oauthToggle));
+    await waitFor(() => expect(element(view, '[data-oauth-settings="s2"]')).toBeTruthy());
+    expect(element(view, '[data-oauth-personal="s2"]')).toBeTruthy();
+
+    flush(() => fireEvent.click(button(view, "Try again")));
+    await waitFor(() => expect(onRetry).toHaveBeenCalledWith("s2"));
   });
 
   it("shows a connected server's tool names and descriptions", () => {
@@ -527,6 +604,10 @@ describe("PackageDetailView", () => {
 
   it("keeps the same loading and failed read states inside folded Skill details", () => {
     const { view } = renderPage({
+      servers: [
+        { ...server, connected: true, credential: "user", reason: undefined },
+        { ...stdioServer, connected: true, credential: "user" },
+      ],
       serverTools: {
         s2: { status: "loading", result: null, error: null },
         s3: { status: "error", result: null, error: "The server could not be read." },
@@ -604,15 +685,16 @@ describe("PackageDetailView", () => {
     expect(ready.onUndoAutomatic).toHaveBeenCalledOnce();
   });
 
-  it("keeps connection controls but no Admin write controls for a Member", () => {
+  it("keeps connection controls but no Admin write controls for a Member", async () => {
     const { view } = renderPage({ isAdmin: false });
+    await waitFor(() => expect(maybeButton(view, "Sign in")).toBeTruthy());
     expect(button(view, "Sign in")).toBeTruthy();
     expect(button(view, "Use access token")).toBeTruthy();
     expect(maybeButton(view, "Update")).toBeNull();
     expect(maybeButton(view, "Remove")).toBeNull();
   });
 
-  it("leads with Connections on a phone so a token-preferred GitHub entry stays in the first screen", async () => {
+  it("leads with Connections at every width while a token-preferred GitHub entry is unconnected", async () => {
     const githubPackage: PluginView = {
       ...page,
       plugin: "g-github",
@@ -684,8 +766,9 @@ describe("PackageDetailView", () => {
     const wideFeatures = element(wide.view, '[data-group="features"]');
     const wideConnections = element(wide.view, '[data-group="connections"]');
     expect(
-      wideFeatures.compareDocumentPosition(wideConnections) & Node.DOCUMENT_POSITION_FOLLOWING,
+      wideConnections.compareDocumentPosition(wideFeatures) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    expect(wide.view.container.querySelector("[data-connection-head] h3")).toBeNull();
   });
 
   it("keeps the connection form mounted and ordered across the narrow breakpoint", async () => {
@@ -734,7 +817,7 @@ describe("PackageDetailView", () => {
     const connections = element(view, '[data-group="connections"]');
     const features = element(view, '[data-group="features"]');
     expect(
-      features.compareDocumentPosition(connections) & Node.DOCUMENT_POSITION_FOLLOWING,
+      connections.compareDocumentPosition(features) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     const input = element<HTMLInputElement>(view, 'input[name="connection_token_github-mcp"]');
     flush(() => fireEvent.input(input, { target: { value: "ghp_kept" } }));
@@ -757,7 +840,7 @@ describe("PackageDetailView", () => {
     expect(element(view, '[data-group="connections"]')).toBe(connections);
     expect(element(view, '[data-group="features"]')).toBe(features);
     expect(
-      features.compareDocumentPosition(connections) & Node.DOCUMENT_POSITION_FOLLOWING,
+      connections.compareDocumentPosition(features) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(input.value).toBe("ghp_kept");
     expect(onOAuthInfo).toHaveBeenCalledTimes(1);
@@ -889,6 +972,11 @@ describe("PackageDetailView", () => {
       bots: [enabledBot],
       onTryWithBot,
     });
+    const bots = element(view, '[data-group="bots"]');
+    const connections = element(view, '[data-group="connections"]');
+    expect(
+      bots.compareDocumentPosition(connections) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     const tryBtn = element<HTMLButtonElement>(view, "[data-try-with-bot]");
     expect(tryBtn.textContent?.trim()).toBe("Try with b1");
     flush(() => fireEvent.click(tryBtn));
@@ -946,5 +1034,154 @@ describe("PackageDetailView", () => {
       enabledBot,
       "Check my recent GitHub pull requests and issues that need attention.",
     );
+  });
+
+  it("hides a connected public plugin's connection section while keeping its tools", () => {
+    const contextPackage: PluginView = {
+      ...page,
+      plugin: "g-context7",
+      name: "context7",
+      source: "builtin://official",
+      author: "Neha",
+      homepage: "https://context7.com/",
+      servers: [
+        {
+          server: "s-c7",
+          name: "mcp",
+          transport: "streamable-http",
+          url: "https://mcp.context7.com/mcp",
+          command: null,
+        },
+      ],
+      skills: [],
+      skipped: [],
+    };
+    const contextServer: McpServer = {
+      server: "s-c7",
+      name: "mcp",
+      url: "https://mcp.context7.com/mcp",
+      scope: "space",
+      user: null,
+      by: "u1",
+      by_name: "Ada",
+      plugin: "g-context7",
+      connected: true,
+      credential: "none",
+    };
+    const { view } = renderPage({
+      package: contextPackage,
+      servers: [contextServer],
+      serverTools: {
+        "s-c7": {
+          status: "ready",
+          result: {
+            server: "s-c7",
+            connected: true,
+            tools: [{ name: "resolve-library-id", description: "Look up library docs." }],
+          },
+          error: null,
+        },
+      },
+      onOAuthInfo: vi.fn(async () => null),
+    });
+    expect(view.container.querySelector('[data-group="connections"]')).toBeNull();
+    expect(view.container.querySelector("[data-connection-server]")).toBeNull();
+    const tools = element(view, '[data-group="tools"]');
+    expect(tools.textContent).toContain("1 tool");
+    flush(() => fireEvent.click(button(view, "Show tools")));
+    expect(tools.textContent).toContain("resolve-library-id");
+  });
+
+  it("surfaces a public plugin's connection failure with Retry", () => {
+    const contextPackage: PluginView = {
+      ...page,
+      plugin: "g-context7",
+      name: "context7",
+      source: "builtin://official",
+      author: "Neha",
+      homepage: "https://context7.com/",
+      servers: [
+        {
+          server: "s-c7",
+          name: "mcp",
+          transport: "streamable-http",
+          url: "https://mcp.context7.com/mcp",
+          command: null,
+        },
+      ],
+      skills: [],
+      skipped: [],
+    };
+    const failedServer: McpServer = {
+      server: "s-c7",
+      name: "mcp",
+      url: "https://mcp.context7.com/mcp",
+      scope: "space",
+      user: null,
+      by: "u1",
+      by_name: "Ada",
+      plugin: "g-context7",
+      connected: false,
+      credential: "none",
+      reason: "failed",
+    };
+    const { view, onRetry } = renderPage({
+      package: contextPackage,
+      servers: [failedServer],
+      serverTools: {},
+      onOAuthInfo: vi.fn(async () => null),
+    });
+    const connections = element(view, '[data-group="connections"]');
+    expect(connections.textContent).toContain("Connection failed");
+    expect(connections.textContent).not.toContain("Sign in");
+    expect(connections.textContent).not.toContain("Replace token");
+    expect(connections.textContent).not.toContain("OAuth client settings");
+    expect(maybeButton(view, "Disconnect")).toBeNull();
+    expect(view.container.querySelector('[data-group="tools"]')).toBeNull();
+    flush(() => fireEvent.click(button(view, "Try again")));
+    expect(onRetry).toHaveBeenCalledWith("s-c7");
+  });
+
+  it("orders connections first when unconnected and Bot summary first once connected at 390px", async () => {
+    mobile();
+    const unconnected = renderPage({
+      servers: [{ ...server, name: "mcp" }],
+      onOAuthInfo: vi.fn(async () => ({
+        server: "s2",
+        url: "https://mcp.example.com/reports",
+        issuer: "https://auth.example.com",
+        redirect_uri: "http://localhost:7337/api/mcp/oauth/callback",
+        registration_supported: true,
+        scopes_supported: [],
+        sign_in_ready: true,
+      })),
+    });
+    await waitFor(() => expect(maybeButton(unconnected.view, "Sign in")).toBeTruthy());
+    const unconnectedConnections = element(unconnected.view, '[data-group="connections"]');
+    const unconnectedFeatures = element(unconnected.view, '[data-group="features"]');
+    expect(
+      unconnectedConnections.compareDocumentPosition(unconnectedFeatures) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(unconnected.view.container.querySelector('[data-group="bots"]')).toBeNull();
+    expect(unconnected.view.container.querySelector("[data-connection-head] h3")).toBeNull();
+    unconnected.view.unmount();
+
+    const connected = renderPage({
+      servers: [
+        { ...connectedServer, credential: "user" },
+        { ...stdioServer, connected: true },
+      ],
+      bots: [ownedBot("b1", ["s2", "s3"], ["k1"])],
+    });
+    const bots = element(connected.view, '[data-group="bots"]');
+    const connections = element(connected.view, '[data-group="connections"]');
+    const features = element(connected.view, '[data-group="features"]');
+    expect(
+      bots.compareDocumentPosition(connections) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      connections.compareDocumentPosition(features) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 });

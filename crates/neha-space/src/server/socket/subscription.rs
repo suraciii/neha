@@ -1436,6 +1436,7 @@ mod tests {
             EventKind::MemoryAnswered,
             EventKind::ChatCompacted,
             EventKind::RunPlanned,
+            EventKind::PlanUpdated,
             EventKind::VaultRequested,
             EventKind::VaultSaved,
             EventKind::VaultAnswered,

@@ -119,13 +119,13 @@ pub use prompt::task_status_visible_for_run;
 pub use prompt::{
     HistoryCursor, HistoryMemoryWindow, INTERRUPTED_HANDOFF_PREFIX, InterruptedRunContext,
     MAX_REFERENCED_THREADS, STOPPED_RUN_MESSAGE_NOTE, append_background_processes,
-    append_hosted_computer_availability, append_interrupted_handoff,
+    append_current_progress, append_hosted_computer_availability, append_interrupted_handoff,
     append_referenced_threads_note, append_task_context, apply_interrupted_context,
     attach_recalled_history_hints, attach_window_memories, build_history_from_snapshot,
-    format_task_context, history_cursors_from_snapshot, history_memory_window,
-    history_messages_from_snapshot, load_background_processes, load_history_snapshot,
-    load_interrupted_context, load_referenced_threads_note, load_task_context,
-    subagent_history_from_snapshot,
+    format_current_progress, format_task_context, history_cursors_from_snapshot,
+    history_memory_window, history_messages_from_snapshot, load_background_processes,
+    load_current_progress, load_history_snapshot, load_interrupted_context,
+    load_referenced_threads_note, load_task_context, subagent_history_from_snapshot,
 };
 pub use prompt::{
     HostedComputerAvailability, PromptCapabilities, WebSearchUnavailable, prompt_capabilities,

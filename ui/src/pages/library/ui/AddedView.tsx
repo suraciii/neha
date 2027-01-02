@@ -68,6 +68,14 @@ export interface AddedViewProps {
     sendResource: boolean,
   ) => Promise<boolean>;
   onServerOAuthClientClear: (server: string, scope: "user" | "space") => Promise<boolean>;
+  /** The server whose browser sign-in is still being polled, when any. */
+  signingInServer?: string | null;
+  /** The authorization page a waiting sign-in can reopen. */
+  signingInUrl?: string | null;
+  /** A sign-in URL the browser blocked from opening in a popup. */
+  signInFallback?: string | null;
+  /** Stop polling the current browser sign-in for one server. */
+  onCancelServerSignIn?: (server: string) => void;
   onBotServer: (bot: string, server: string, enabled: boolean) => Promise<boolean>;
   onSkillRemove: (skill: string) => Promise<boolean>;
   onBotSkill: (bot: string, skill: string, enabled: boolean) => Promise<boolean>;
@@ -120,8 +128,8 @@ function rowContent(props: {
   status: () => JSX.Element;
   update: () => boolean;
   bots: () => Bot[];
-  signIn?: () => boolean;
-  onSignIn?: () => void;
+  connect?: () => boolean;
+  onConnect?: () => void;
   disabled?: () => boolean;
 }) {
   return (
@@ -159,12 +167,12 @@ function rowContent(props: {
           </span>
           <span class="added__bots">{botCount(props.bots().length)}</span>
         </Show>
-        <Show when={props.bots().length === 0 && props.signIn?.() !== true}>
+        <Show when={props.bots().length === 0 && props.connect?.() !== true}>
           <span class="added__bots added__bots--none">{t("plugins.added.unused")}</span>
         </Show>
       </span>
       <Show
-        when={props.signIn?.() === true}
+        when={props.connect?.() === true}
         fallback={
           <span class="added__chevron" aria-hidden="true">
             <Icon name="chevron-right" size="sm" />
@@ -175,11 +183,11 @@ function rowContent(props: {
           variant="soft"
           size="sm"
           class="added__signin"
-          ariaLabel={t("plugins.tools.signInNamed", { name: props.name() })}
+          ariaLabel={t("plugins.added.connectNamed", { name: props.name() })}
           disabled={props.disabled?.() === true}
-          onClick={() => props.onSignIn?.()}
+          onClick={() => props.onConnect?.()}
         >
-          {t("integrations.signIn")}
+          {t("plugins.added.connect")}
         </Button>
       </Show>
     </>
@@ -342,7 +350,7 @@ export default function AddedView(props: AddedViewProps) {
       }
       return <ConnectionMark state={connection} />;
     };
-    const signIn = () => pkg.enabled && connection() === "auth_required";
+    const connect = () => pkg.enabled && connection() === "auth_required";
     return (
       <div class="added__row" data-package={pkg.plugin}>
         {rowContent({
@@ -362,8 +370,8 @@ export default function AddedView(props: AddedViewProps) {
           status,
           update: () => entry()?.update_available ?? false,
           bots: () => packageBots(pkg),
-          signIn,
-          onSignIn: () => run(() => props.onPackageOpen(pkg.plugin)),
+          connect,
+          onConnect: () => run(() => props.onPackageOpen(pkg.plugin)),
           disabled: () => props.busy,
         })}
         <Button
@@ -427,6 +435,10 @@ export default function AddedView(props: AddedViewProps) {
               onOAuthInfo={props.onServerOAuthInfo}
               onOAuthClientSet={props.onServerOAuthClientSet}
               onOAuthClientClear={props.onServerOAuthClientClear}
+              signingInServer={props.signingInServer}
+              signingInUrl={props.signingInUrl}
+              signInFallback={props.signInFallback}
+              onCancelSignIn={props.onCancelServerSignIn}
             />
             <PluginBotControls
               contents={{ servers: [{ server: server.server }], skills: [] }}

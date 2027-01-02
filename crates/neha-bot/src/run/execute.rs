@@ -4077,6 +4077,8 @@ mod tests {
             waiting: None,
             background: None,
             last_message_preview: None,
+            work_plan: None,
+            work_plan_summary: None,
         };
         let model = serde_json::from_value(json!({
             "id": Id::new(),
@@ -4332,6 +4334,8 @@ mod tests {
                 waiting: None,
                 background: None,
                 last_message_preview: None,
+                work_plan: None,
+                work_plan_summary: None,
             },
         );
         state.computers.insert(
@@ -4483,6 +4487,8 @@ mod tests {
                     waiting: None,
                     background: None,
                     last_message_preview: None,
+                    work_plan: None,
+                    work_plan_summary: None,
                 },
             );
             let hosted_run_id = hosted_run.id;

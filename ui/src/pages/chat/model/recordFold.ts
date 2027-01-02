@@ -311,6 +311,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   if (event.kind.startsWith("neha.vault.")) host.scheduler.queueAttentionRefresh?.();
   if (
     event.kind.startsWith("neha.run.") ||
+    event.kind === "neha.work_plan.updated" ||
     event.kind.startsWith("neha.approval.") ||
     event.kind.startsWith("neha.question.") ||
     event.kind.startsWith("neha.vault.") ||
@@ -399,6 +400,36 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         host.cache?.clearFinishedActivity(owner, eventRun);
       }
     }
+  }
+  // Work progress persists on a Chat or Thread surface. Until the work-progress
+  // UI replaces the per-Run plan card, feed the event into the existing plan
+  // projection: a Run write updates the active Run, and a surface clear with no
+  // Run drops that surface's cached plans.
+  if (event.kind === "neha.work_plan.updated") {
+    if (eventRun !== null) {
+      host.registry.noteActing?.(eventRun, event.acting);
+      host.run.settleRacedWait(eventRun);
+    }
+    const owner = chat ?? (eventRun ? host.registry.chatOf(eventRun) : null) ?? null;
+    if (
+      owner !== null &&
+      owner !== (host.activeId?.() ?? null) &&
+      host.isBoardConversation?.(owner) !== true
+    ) {
+      host.cache?.markDirty(owner);
+    }
+    const entries = planEntriesOf(event.data);
+    if (entries === null) return;
+    if (eventRun === null) {
+      const thread = typeof event.data.thread === "string" ? event.data.thread : null;
+      if (chat !== null) host.activity.clearChatPlan(chat, thread);
+      return;
+    }
+    if (host.registry.isSubagent(eventRun) || host.run.isQuiet(eventRun)) return;
+    if (chat === null || chat !== host.activeId()) return;
+    if (!host.run.keepsRun(eventRun)) return;
+    host.activity.notePlan(eventRun, entries);
+    return;
   }
   // A Board's Messages and Files are read by the Board's own Thread and
   // Library, never by a private Chat projection. One Board event re-reads

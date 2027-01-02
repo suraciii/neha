@@ -2397,10 +2397,15 @@ async fn stopping_a_run_isolates_later_requests_from_stale_plan_and_actions() {
     assert!(
         second_users[1].contains("根据说课 PPT 生成英文教学设计 Word")
             && !second_users[1].contains("previous interrupted run")
-            && !second_users[1].contains("work_baduanjin")
-            && !second_users[1].contains("Crop essay regions")
-            && !second_users[1].contains("Write Word report"),
-        "run 2 must not inherit stale plan or actions from stopped run 1: {}",
+            && !second_users[1].contains("work_baduanjin"),
+        "run 2 must not inherit stale handoff or actions from stopped run 1: {}",
+        second_users[1]
+    );
+    assert!(
+        second_users[1].contains("[Current progress]")
+            && second_users[1].contains("- [doing] Crop essay regions")
+            && second_users[1].contains("- [pending] Write Word report"),
+        "the Chat's work progress persists across Runs until cleared: {}",
         second_users[1]
     );
 
@@ -2425,15 +2430,19 @@ async fn stopping_a_run_isolates_later_requests_from_stale_plan_and_actions() {
         user_messages[1]
     );
 
-    // The latest User turn stays completely clean: no stale handoff, plan, or paths.
+    // The latest User turn carries no stale handoff or paths; the surface's
+    // work progress still persists until the User or Bot clears it.
     let latest_user = user_messages[2];
     assert!(latest_user.contains("名词性物主代词和形容词性物主代词的用法"));
     assert!(
         !latest_user.contains("previous interrupted run")
-            && !latest_user.contains("work_baduanjin")
-            && !latest_user.contains("Crop essay regions")
-            && !latest_user.contains("Write Word report"),
-        "stopped prior runs must never leak stale plan or actions onto the next User message: {latest_user}"
+            && !latest_user.contains("work_baduanjin"),
+        "stopped prior runs must never leak stale handoff or actions onto the next User message: {latest_user}"
+    );
+    assert!(
+        latest_user.contains("[Current progress]")
+            && latest_user.contains("- [doing] Crop essay regions"),
+        "the surface's work progress anchor persists until cleared: {latest_user}"
     );
 
     socket.close(None).await.unwrap();

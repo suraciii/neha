@@ -33,6 +33,10 @@ function oauthInfo(): ServerOAuthInfo {
   };
 }
 
+function oauthReadyInfo(): ServerOAuthInfo {
+  return { ...oauthInfo(), sign_in_ready: true, reason: undefined };
+}
+
 function renderConnection(overrides: Partial<PluginConnectionProps> = {}) {
   const onOAuthInfo = vi.fn(async () => oauthInfo());
   const onOAuthClientSet = vi.fn(async () => true);
@@ -73,6 +77,12 @@ async function openOAuth(view: View): Promise<HTMLElement> {
     ),
   );
   return element<HTMLElement>(view, '[data-oauth-settings="s1"]');
+}
+
+function primaryButtons(root: ParentNode): HTMLButtonElement[] {
+  return Array.from(root.querySelectorAll<HTMLButtonElement>("button")).filter((known) =>
+    known.classList.contains("btn--primary"),
+  );
 }
 
 function secretHint(view: View): HTMLElement {
@@ -436,10 +446,12 @@ describe("PluginConnection personal connections", () => {
   it("uses the reader's own credentials without a scope choice", async () => {
     const { view, onSignIn, onConnect } = renderConnection({
       servers: [disconnected],
+      onOAuthInfo: vi.fn(async () => oauthReadyInfo()),
     });
     expect(view.container.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
     expect(view.container.textContent).not.toContain("Everyone in this Space");
 
+    await waitFor(() => expect(maybeButton(view, t("integrations.signIn"))).toBeTruthy());
     flush(() => fireEvent.click(button(view, t("integrations.signIn"))));
     await waitFor(() => expect(onSignIn).toHaveBeenCalledWith("s1"));
 
@@ -547,9 +559,11 @@ describe("PluginConnection personal connections", () => {
     });
     await waitFor(() => expect(memberOAuth).toHaveBeenCalledWith("s1", false, true));
     await waitFor(() =>
-      expect(memberView.view.container.querySelector("[data-token-preferred]")).toBeTruthy(),
+      expect(memberView.view.queryByLabelText(t("integrations.token"))).toBeTruthy(),
     );
+    expect(memberView.view.container.querySelector("[data-token-preferred]")).toBeTruthy();
     expect(memberView.view.queryByRole("button", { name: t("integrations.signIn") })).toBeNull();
+    expect(maybeButton(memberView.view, t("plugins.connection.useToken"))).toBeNull();
     expect(memberView.view.getByLabelText(t("integrations.token"))).toBeTruthy();
     expect(memberView.view.container.textContent).toContain(
       "open OAuth client settings to configure",
@@ -562,25 +576,20 @@ describe("PluginConnection personal connections", () => {
       isAdmin: true,
     });
     await waitFor(() => expect(onOAuthInfo).toHaveBeenCalledWith("s1", false, true));
-    await waitFor(() =>
-      expect(view.container.querySelector("[data-token-preferred]")).toBeTruthy(),
-    );
+    await waitFor(() => expect(view.queryByLabelText(t("integrations.token"))).toBeTruthy());
+    expect(view.container.querySelector("[data-token-preferred]")).toBeTruthy();
     // Guaranteed-to-fail Sign in is hidden and the Access Token form opens automatically.
     expect(view.queryByRole("button", { name: t("integrations.signIn") })).toBeNull();
+    expect(maybeButton(view, t("plugins.connection.useToken"))).toBeNull();
     expect(view.getByLabelText(t("integrations.token"))).toBeTruthy();
     const connectBtn = button(view, t("integrations.connect"));
     expect(connectBtn.className).toContain("btn--primary");
-    const tokenBtn = button(view, t("plugins.connection.useToken"));
-    expect(tokenBtn.getAttribute("aria-expanded")).toBe("true");
     expect(view.container.textContent).toContain(
       "Browser sign-in requires a preconfigured OAuth app on this server.",
     );
-    // Collapsing the token form stays collapsed and promotes the toggle button.
-    flush(() => fireEvent.click(tokenBtn));
-    expect(view.queryByLabelText(t("integrations.token"))).toBeNull();
-    expect(tokenBtn.className).toContain("btn--primary");
     // OAuth client settings stay folded until explicitly opened.
     expect(view.container.querySelector('[data-oauth-settings="s1"]')).toBeNull();
+    expect(view.container.querySelector('[data-oauth-toggle="s1"]')).toBeTruthy();
   });
 
   it("shows GitHub PAT guidance and creation link only for the official built-in github plugin", async () => {
@@ -705,7 +714,7 @@ describe("PluginConnection personal connections", () => {
     expect(labels).not.toContain(t("integrations.signIn"));
   });
 
-  it("preserves in-progress token input and manual collapse across background mcp_list refreshes", async () => {
+  it("preserves in-progress token input across background mcp_list refreshes", async () => {
     const authNeeded: McpServer = {
       ...disconnected,
       reason: "auth_required",
@@ -740,11 +749,282 @@ describe("PluginConnection personal connections", () => {
     expect(element<HTMLInputElement>(view, 'input[name="connection_token_s1"]').value).toBe(
       "ghp_in_progress_pat",
     );
+    // The auto-expanded token form carries no redundant Use access token toggle.
+    expect(maybeButton(view, t("plugins.connection.useToken"))).toBeNull();
+  });
+});
 
-    // Manually collapsing the token form must stay collapsed across refreshes.
+describe("PluginConnection priority, Gmail guidance, waiting, and layout", () => {
+  const disconnected: McpServer = {
+    ...server,
+    connected: false,
+    credential: "none",
+  };
+
+  it("offers GitHub's token form as the primary path when no OAuth app is configured", async () => {
+    const github: McpServer = {
+      ...disconnected,
+      name: "mcp",
+      url: "https://api.githubcopilot.com/mcp/",
+      reason: "auth_required",
+    };
+    const { view } = renderConnection({
+      servers: [github],
+      packageName: "github",
+      packageSource: "builtin://official",
+    });
+    await waitFor(() => expect(view.queryByLabelText(t("integrations.token"))).toBeTruthy());
+    expect(view.queryByRole("button", { name: t("integrations.signIn") })).toBeNull();
+    expect(maybeButton(view, t("plugins.connection.useToken"))).toBeNull();
+    expect(button(view, t("integrations.connect")).className).toContain("btn--primary");
+    expect(element<HTMLButtonElement>(view, '[data-oauth-toggle="s1"]').className).toContain(
+      "btn--soft",
+    );
+    expect(
+      view.getByRole("link", { name: t("plugins.connection.tokenGuide.githubLink") }),
+    ).toBeTruthy();
+    expect(primaryButtons(view.container)).toHaveLength(1);
+
+    await openOAuth(view);
+    const panel = element(view, '[data-oauth-settings="s1"]');
+    expect(panel.textContent).toContain(t("plugins.connection.oauth.clientRequiredToken"));
+    expect(panel.textContent).not.toContain(t("plugins.connection.useToken"));
+  });
+
+  it("promotes Sign in as the only primary action once GitHub's OAuth app is ready", async () => {
+    const github: McpServer = {
+      ...disconnected,
+      name: "mcp",
+      url: "https://api.githubcopilot.com/mcp/",
+      reason: "auth_required",
+    };
+    const { view } = renderConnection({
+      servers: [github],
+      packageName: "github",
+      packageSource: "builtin://official",
+      onOAuthInfo: vi.fn(async () => oauthReadyInfo()),
+    });
+    await waitFor(() => expect(maybeButton(view, t("integrations.signIn"))).toBeTruthy());
+    expect(button(view, t("integrations.signIn")).className).toContain("btn--primary");
+    expect(button(view, t("plugins.connection.useToken")).className).toContain("btn--quiet");
+    expect(primaryButtons(view.container)).toHaveLength(1);
+    expect(view.queryByLabelText(t("integrations.token"))).toBeNull();
+    expect(element<HTMLButtonElement>(view, '[data-oauth-toggle="s1"]').className).toContain(
+      "btn--link",
+    );
+    const actions = element(view, "[data-connection-actions]");
+    const secondary = element(view, "[data-connection-secondary]");
+    expect(
+      actions.compareDocumentPosition(secondary) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("keeps Linear's Sign in primary and its token entry secondary", async () => {
+    const linear: McpServer = {
+      ...disconnected,
+      name: "mcp",
+      url: "https://mcp.linear.app/mcp",
+      reason: "auth_required",
+    };
+    const { view } = renderConnection({
+      servers: [linear],
+      packageName: "linear",
+      packageSource: "builtin://official",
+      onOAuthInfo: vi.fn(async () => ({
+        ...oauthReadyInfo(),
+        registration_supported: true,
+      })),
+    });
+    await waitFor(() => expect(maybeButton(view, t("integrations.signIn"))).toBeTruthy());
+    expect(button(view, t("integrations.signIn")).className).toContain("btn--primary");
+    expect(button(view, t("plugins.connection.useToken")).className).toContain("btn--quiet");
+    expect(view.queryByLabelText(t("integrations.token"))).toBeNull();
+    expect(primaryButtons(view.container)).toHaveLength(1);
+  });
+
+  it("guides Gmail to configure an OAuth app without auto-opening an empty token field", async () => {
+    const gmail: McpServer = {
+      ...disconnected,
+      name: "mcp",
+      url: "https://gmailmcp.googleapis.com/mcp/v1self",
+      reason: "auth_required",
+    };
+    const { view } = renderConnection({
+      servers: [gmail],
+      packageName: "gmail",
+      packageSource: "builtin://official",
+      onOAuthInfo: vi.fn(async () => oauthInfo()),
+    });
+    await waitFor(() =>
+      expect(maybeButton(view, t("plugins.connection.configureOAuth"))).toBeTruthy(),
+    );
+    expect(view.queryByLabelText(t("integrations.token"))).toBeNull();
+    expect(view.queryByRole("button", { name: t("integrations.signIn") })).toBeNull();
+    expect(view.container.textContent).toContain(t("plugins.connection.oauth.gmailRequired"));
+    const configure = button(view, t("plugins.connection.configureOAuth"));
+    expect(configure.className).toContain("btn--primary");
+    expect(configure.getAttribute("data-oauth-toggle")).toBe("s1");
+    const manual = element<HTMLButtonElement>(view, '[data-token-manual="s1"]');
+    expect(manual.className).toContain("btn--link");
+    expect(manual.textContent?.trim()).toBe(t("plugins.connection.useToken"));
+    expect(primaryButtons(element(view, "[data-connection-actions]"))).toHaveLength(1);
+
+    flush(() => fireEvent.click(configure));
+    await waitFor(() => expect(element(view, '[data-oauth-settings="s1"]')).toBeTruthy());
+    await waitFor(() =>
+      expect(element(view, '[data-oauth-settings="s1"]').textContent).not.toContain(
+        "Reading the OAuth settings",
+      ),
+    );
+    expect(element(view, '[data-oauth-personal="s1"]')).toBeTruthy();
+    expect(element(view, '[data-oauth-admin="s1"]')).toBeTruthy();
+    const panel = element(view, '[data-oauth-settings="s1"]');
+    expect(panel.textContent).toContain(t("plugins.connection.oauth.clientRequired"));
+    expect(panel.textContent).not.toContain("personal access token");
+
+    flush(() => fireEvent.click(manual));
+    await waitFor(() => expect(view.queryByLabelText(t("integrations.token"))).toBeTruthy());
+    expect(button(view, t("integrations.connect")).className).not.toContain("btn--primary");
+    expect(primaryButtons(element(view, "[data-connection-actions]"))).toHaveLength(1);
+  });
+
+  it("guides OAuth-first plugins to configure an OAuth app without suggesting an access token", async () => {
+    const fastmail: McpServer = {
+      ...disconnected,
+      name: "mcp",
+      url: "https://fastmail.example/mcp",
+      reason: "auth_required",
+    };
+    const { view } = renderConnection({
+      servers: [fastmail],
+      packageName: "fastmail",
+      packageSource: "builtin://official",
+      onOAuthInfo: vi.fn(async () => oauthInfo()),
+    });
+    await waitFor(() =>
+      expect(maybeButton(view, t("plugins.connection.configureOAuth"))).toBeTruthy(),
+    );
+    expect(view.queryByLabelText(t("integrations.token"))).toBeNull();
+    expect(view.container.textContent).toContain(t("plugins.connection.oauth.configureRequired"));
+    expect(view.container.textContent).not.toContain(t("plugins.connection.tokenPreferredHint"));
+    flush(() => fireEvent.click(button(view, t("plugins.connection.configureOAuth"))));
+    await waitFor(() => expect(element(view, '[data-oauth-settings="s1"]')).toBeTruthy());
+    await waitFor(() =>
+      expect(element(view, '[data-oauth-settings="s1"]').textContent).not.toContain(
+        "Reading the OAuth settings",
+      ),
+    );
+    const panel = element(view, '[data-oauth-settings="s1"]');
+    expect(panel.textContent).toContain(t("plugins.connection.oauth.clientRequired"));
+    expect(panel.textContent).not.toContain("personal access token");
+    expect(panel.textContent).not.toContain(t("plugins.connection.useToken"));
+  });
+
+  it("hides a single server's machine name only on a plugin detail page", () => {
+    const named: McpServer = { ...server, name: "mcp" };
+    const detail = renderConnection({
+      servers: [named],
+      packageName: "gmail",
+      packageSource: "builtin://official",
+    });
+    expect(detail.view.container.querySelector("[data-connection-head] h3")).toBeNull();
+    cleanup();
+
+    const direct = renderConnection({ servers: [named] });
+    expect(element(direct.view, "[data-connection-head] h3").textContent).toBe("mcp");
+    cleanup();
+
+    const multi = renderConnection({
+      servers: [named, { ...named, server: "s2", name: "other" }],
+      packageName: "reports",
+      packageSource: "https://example.com/reports",
+    });
+    expect(multi.view.container.querySelectorAll("[data-connection-head] h3")).toHaveLength(2);
+  });
+
+  it("shows an in-place running status and fallback link while browser sign-in polls", () => {
+    const onCancelSignIn = vi.fn();
+    const url = "https://auth.example.com/start";
+    const { view } = renderConnection({
+      servers: [server],
+      signingInServer: "s1",
+      signingInUrl: url,
+      signInFallback: url,
+      onCancelSignIn,
+    });
+    const row = element(view, '[data-connection-server="s1"]');
+    const waiting = row.querySelector<HTMLElement>('[data-sign-in-waiting="s1"]');
+    if (!waiting) throw new Error("no in-place sign-in waiting state");
+    expect(waiting.querySelector('[role="status"]')?.textContent).toContain(
+      t("plugins.connection.waiting"),
+    );
+    const reopen = waiting.querySelector<HTMLAnchorElement>("a");
+    expect(reopen?.getAttribute("href")).toBe(url);
+    expect(reopen?.textContent?.trim()).toBe(t("plugins.connection.reopen"));
+    const fallback = row.querySelector<HTMLElement>("[data-sign-in-fallback]");
+    expect(fallback?.getAttribute("role")).toBe("status");
+    expect(fallback?.querySelector("a")?.getAttribute("href")).toBe(url);
+    expect(maybeButton(view, t("plugins.connection.signInAgain"))).toBeNull();
+    expect(
+      maybeButton(view, t("plugins.connection.disconnectNamed", { name: "Search" })),
+    ).toBeNull();
+    flush(() => fireEvent.click(button(view, t("common.cancel"))));
+    expect(onCancelSignIn).toHaveBeenCalledWith("s1");
+  });
+
+  it("holds the action area in a light loading state until the first OAuth probe returns", async () => {
+    const authNeeded: McpServer = {
+      ...disconnected,
+      credential: "user",
+      reason: "auth_required",
+    };
+    let resolveProbe!: (value: ServerOAuthInfo | null) => void;
+    const onOAuthInfo = vi.fn(
+      () =>
+        new Promise<ServerOAuthInfo | null>((resolve) => {
+          resolveProbe = resolve;
+        }),
+    );
+    const { view } = renderConnection({ servers: [authNeeded], onOAuthInfo });
+    expect(element(view, '[data-oauth-probing="s1"]').textContent).toBe(
+      t("plugins.connection.checking"),
+    );
+    expect(maybeButton(view, t("integrations.signIn"))).toBeNull();
+    expect(
+      maybeButton(view, t("plugins.connection.disconnectNamed", { name: "Search" })),
+    ).toBeNull();
+    expect(view.queryByLabelText(t("integrations.token"))).toBeNull();
+    resolveProbe(oauthInfo());
+    await waitFor(() => expect(view.queryByLabelText(t("integrations.token"))).toBeTruthy());
+    expect(maybeButton(view, t("integrations.signIn"))).toBeNull();
+    expect(
+      maybeButton(view, t("plugins.connection.disconnectNamed", { name: "Search" })),
+    ).toBeTruthy();
+  });
+
+  it("orders status, actions, token form, and OAuth settings as a vertical flow on a phone", async () => {
+    stubMatchMedia({ width: 390 });
+    const { view } = renderConnection({
+      servers: [{ ...server, credential: "none" }],
+      packageName: "github",
+      packageSource: "builtin://official",
+    });
     flush(() => fireEvent.click(button(view, t("plugins.connection.useToken"))));
-    expect(view.queryByLabelText(t("integrations.token"))).toBeNull();
-    flush(() => setServers([{ ...authNeeded }]));
-    expect(view.queryByLabelText(t("integrations.token"))).toBeNull();
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, '[data-oauth-toggle="s1"]')));
+    await waitFor(() =>
+      expect(element(view, '[data-oauth-settings="s1"]').textContent).not.toContain(
+        "Reading the OAuth settings",
+      ),
+    );
+    const row = element(view, '[data-connection-server="s1"]');
+    const head = row.querySelector<HTMLElement>("[data-connection-head]");
+    const actions = row.querySelector<HTMLElement>("[data-connection-actions]");
+    const token = row.querySelector<HTMLElement>("[data-connection-token]");
+    const oauth = row.querySelector<HTMLElement>('[data-oauth-settings="s1"]');
+    if (!head || !actions || !token || !oauth) throw new Error("missing connection region");
+    expect(head.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(actions.compareDocumentPosition(token) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(token.compareDocumentPosition(oauth) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(row.contains(oauth)).toBe(true);
   });
 });

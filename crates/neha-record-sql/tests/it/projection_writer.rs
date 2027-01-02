@@ -2466,6 +2466,8 @@ fn owned_chat(id: Id, owner: Id) -> ChatView {
         waiting: None,
         background: None,
         last_message_preview: None,
+        work_plan: None,
+        work_plan_summary: None,
     }
 }
 
@@ -4177,6 +4179,9 @@ fn thread_row(thread: Id, group: Id) -> ThreadRow {
         last_activity_seq: 1,
         last_run_status: "idle".to_owned(),
         archived_at: None,
+        plan_json: None,
+        plan_updated_at: None,
+        plan_updated_by: None,
     }
 }
 

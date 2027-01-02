@@ -114,7 +114,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use neha_record::state::{RunStatus, RunView, State};
+use neha_record::state::{RunStatus, RunView, State, StateAccess as _};
 use neha_record::store::read::RunUsageRead;
 
 use crate::commands::{Outcome, RunsEnv, json_error, replay_owned, store_error};
@@ -1008,6 +1008,41 @@ pub(super) async fn queue_state(
     Ok((Some(position), busy_elsewhere.then_some(true)))
 }
 
+/// Reads the work progress entries a Run's work surface holds now.
+///
+/// A Subagent Run holds no work progress. A main Run reads its Thread's or
+/// 1:1 Chat's current list, falling back to the legacy per-Run plan of a
+/// record written before the work-surface plan existed.
+pub(crate) async fn run_work_plan_entries(
+    store: &neha_record_sql::store::ProjectedStore,
+    run: &RunView,
+    threaded: bool,
+    thread: Option<Id>,
+    chat_plan: Option<&neha_record::state::WorkPlan>,
+) -> Result<Vec<neha::record::PlanEntry>, ApiError> {
+    if run.subagent.is_some() {
+        return Ok(Vec::new());
+    }
+    if threaded {
+        let Some(thread) = thread else {
+            return Ok(run.plan.clone());
+        };
+        let view = store
+            .reader()
+            .thread(Some(run.chat), thread)
+            .await
+            .map_err(store_error)?;
+        Ok(view
+            .and_then(|view| view.work_plan)
+            .map(|plan| plan.entries)
+            .unwrap_or_else(|| run.plan.clone()))
+    } else {
+        Ok(chat_plan
+            .map(|plan| plan.entries.clone())
+            .unwrap_or_else(|| run.plan.clone()))
+    }
+}
+
 /// Reads one Run the account acts for, with its queue position when queued.
 pub(crate) async fn run_show(
     context: &RunsEnv<'_>,
@@ -1043,7 +1078,7 @@ pub(crate) async fn run_show(
             .await
             .map_err(store_error)?;
     }
-    let (selected, charms) = {
+    let (mut selected, charms, threaded, thread, chat_plan) = {
         let state = context
             .core
             .state
@@ -1070,8 +1105,26 @@ pub(crate) async fn run_show(
             .iter()
             .map(|action| summary::for_action(&state, action, &process_labels, Some(&app)))
             .collect::<Vec<_>>();
-        (selected, charms)
+        let threaded = state.is_threaded_container(selected.chat);
+        let thread = threaded.then(|| state.run_thread(&selected));
+        let chat_plan = if threaded {
+            None
+        } else {
+            state
+                .chats
+                .get(&selected.chat)
+                .and_then(|chat| chat.work_plan.clone())
+        };
+        (selected, charms, threaded, thread, chat_plan)
     };
+    selected.plan = run_work_plan_entries(
+        context.core.store,
+        &selected,
+        threaded,
+        thread,
+        chat_plan.as_ref(),
+    )
+    .await?;
     // Only a queued Run holds a place; the projection counts the earlier
     // active Runs of its Bot without scanning Hot.
     let (position, busy_elsewhere) = queue_state(context, &selected).await?;
@@ -1308,6 +1361,7 @@ mod tests {
         run.plan = vec![neha::record::PlanEntry {
             title: "Inspect the receipts".to_owned(),
             state: neha::record::PlanState::Done,
+            note: None,
         }];
         {
             let mut state = space.plane.state.write().unwrap();
@@ -1334,6 +1388,8 @@ mod tests {
                     waiting: None,
                     background: None,
                     last_message_preview: None,
+                    work_plan: None,
+                    work_plan_summary: None,
                 },
             );
             state.runs.insert(run.id, run.clone());

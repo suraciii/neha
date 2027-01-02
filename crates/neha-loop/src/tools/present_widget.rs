@@ -239,9 +239,37 @@ mod tests {
             json!({"title": "X", "html": "<div>ok</div>", "extra": secret}).to_string(),
             json!({"title": "X", "html": "<div>ok</div>", "libs": [secret]}).to_string(),
             json!({"title": "X", "html": "<div>ok</div>", "theme": secret}).to_string(),
+            json!({
+                "title": "X",
+                "html": format!("<div id=\"{secret}\"></div><div id=\"{secret}\"></div>"),
+            })
+            .to_string(),
+            json!({
+                "title": "X",
+                "html": format!("<svg><{secret} x=\"NaN\"/></svg>"),
+            })
+            .to_string(),
+            json!({
+                "title": "X",
+                "html": format!("<svg><rect x=\"NaN\" {secret}=\"x\"/></svg>"),
+            })
+            .to_string(),
             format!("{{\"title\": \"{secret}\""),
         ] {
             let err = parse(&bad).expect_err("must reject invalid call");
+            assert!(
+                !err.contains(secret),
+                "present_widget refusal echoed raw input: {err}"
+            );
+        }
+        // An attribute outside the standard SVG numeric whitelist is never
+        // inspected, so a secret-looking attribute name cannot leak either.
+        let unknown_attr = json!({
+            "title": "X",
+            "html": format!("<svg><rect {secret}=\"NaN\"/></svg>"),
+        })
+        .to_string();
+        if let Err(err) = parse(&unknown_attr) {
             assert!(
                 !err.contains(secret),
                 "present_widget refusal echoed raw input: {err}"

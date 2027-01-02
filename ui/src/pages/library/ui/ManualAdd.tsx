@@ -42,6 +42,8 @@ export interface ManualAddProps {
   onPreviewPersonalUrl?: (input: { url: string; name?: string }) => Promise<boolean>;
   personalPreview?: McpUrlPreviewView | null;
   onClearPersonalPreview?: () => void;
+  /** A browser-blocked sign-in URL the add form offers inline. */
+  signInFallback?: string | null;
   /** Hide the Manual add category switcher when previewing a public directory entry. */
   catalogPreviewOnly?: boolean;
   /** Owned Computers, used to route pasted local commands (`npx` / JSON) to Computer MCP. */
@@ -937,6 +939,16 @@ export default function ManualAdd(props: ManualAddProps) {
           ]}
           onChange={props.onKind}
         />
+      </Show>
+      <Show when={kind() === "mcp" && props.signInFallback}>
+        {(address) => (
+          <p class="plugin-manual__fallback" role="status" data-sign-in-fallback>
+            <span>{t("integrations.signInBlocked")}</span>{" "}
+            <a href={address()} target="_blank" rel="noopener noreferrer">
+              {address()}
+            </a>
+          </p>
+        )}
       </Show>
       <Show when={kind() === "mcp"}>
         <CustomMcp

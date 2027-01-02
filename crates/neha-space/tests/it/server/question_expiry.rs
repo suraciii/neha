@@ -981,18 +981,23 @@ async fn a_question_then_plan_resume_records_the_plan_once() {
     let finished = next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
     assert_eq!(finished.data["status"], "succeeded");
     {
-        let projected = fixture
-            .running
-            .test_fields()
-            .store
-            .reader()
-            .run_by_id(run)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(projected.plan.len(), 1);
-        assert_eq!(projected.plan[0].title, "Ship the release");
+        let reader = fixture.running.test_fields().store.reader();
+        let events = reader.events_from(Seq::ZERO, 10_000).await.unwrap().events;
+        let plan_events: Vec<&Event> = events
+            .iter()
+            .filter(|event| event.kind == EventKind::PlanUpdated && event.data["run"] == json!(run))
+            .collect();
+        assert_eq!(
+            plan_events.len(),
+            1,
+            "the resumed step records its plan once"
+        );
+        assert_eq!(plan_events[0].data["entries"].as_array().unwrap().len(), 1);
     }
+    let shown = show_run(&mut fixture.local.socket, run).await;
+    let plan = shown["plan"].as_array().unwrap();
+    assert_eq!(plan.len(), 1, "{shown}");
+    assert_eq!(plan[0]["title"], "Ship the release");
     fixture.shutdown().await;
 }
 

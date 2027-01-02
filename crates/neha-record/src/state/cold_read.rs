@@ -498,6 +498,17 @@ impl ColdReadRequest {
                     request.run(base, &batch_runs, data.run);
                 }
                 EventData::RunPlanned(data) => request.run(base, &batch_runs, data.run),
+                EventData::PlanUpdated(data) => {
+                    if let Some(run) = data.run {
+                        request.run(base, &batch_runs, run);
+                    }
+                    if let Some(thread) = data.thread {
+                        request.group_thread(data.chat, thread);
+                        if data.run.is_none() {
+                            request.sql_tasks_by_threads.insert((data.chat, thread));
+                        }
+                    }
+                }
                 EventData::MemoryAdded(added) => {
                     request.memory(base, &batch_memories, added.memory);
                     for replaced in &added.replaces {
@@ -933,6 +944,8 @@ mod tests {
             waiting: None,
             background: None,
             last_message_preview: None,
+            work_plan: None,
+            work_plan_summary: None,
         }
     }
 
@@ -1483,5 +1496,44 @@ mod tests {
                 "{kind:?} must not load a Task by active Run"
             );
         }
+    }
+
+    #[test]
+    fn a_user_plan_clear_loads_its_thread_tasks_and_a_bot_write_does_not() {
+        let group = Id::new();
+        let thread = Id::new();
+        let run = Id::new();
+        let clear = ColdReadRequest::for_batch(
+            &State::default(),
+            seq(1),
+            &[draft(
+                EventKind::PlanUpdated,
+                json!({"chat": group, "thread": thread, "entries": []}),
+            )],
+        );
+        assert!(clear.sql_group_threads.contains(&(group, thread)));
+        assert!(
+            clear.sql_tasks_by_threads.contains(&(group, thread)),
+            "a User clear must load the Thread's bound Task to refuse it"
+        );
+        assert!(clear.needs_cold_read());
+
+        let write = ColdReadRequest::for_batch(
+            &State::default(),
+            seq(1),
+            &[draft(
+                EventKind::PlanUpdated,
+                json!({
+                    "chat": group,
+                    "thread": thread,
+                    "run": run,
+                    "step": 1,
+                    "call": "call-1",
+                    "entries": [{"title": "Ship", "state": "doing"}],
+                }),
+            )],
+        );
+        assert!(write.sql_group_threads.contains(&(group, thread)));
+        assert!(write.sql_tasks_by_threads.is_empty());
     }
 }

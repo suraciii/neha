@@ -76,9 +76,10 @@ export function actionStatusOf(status: unknown): ToolAction["status"] {
   return "unknown";
 }
 
-// The plan entries a `neha.run.planned` event carries. The record writes the
-// whole list each time, so the caller replaces what it held; each entry the page
-// cannot read is left out rather than guessed at.
+// The plan entries a `neha.run.planned` or `neha.work_plan.updated` event
+// carries. The record writes the whole list each time, so the caller replaces
+// what it held; each entry the page cannot read is left out rather than guessed
+// at.
 export function planEntriesOf(data: Record<string, unknown>): PlanEntry[] | null {
   if (!Array.isArray(data.entries)) return null;
   const entries: PlanEntry[] = [];
@@ -87,7 +88,9 @@ export function planEntriesOf(data: Record<string, unknown>): PlanEntry[] | null
     const row = entry as Record<string, unknown>;
     if (typeof row.title !== "string") continue;
     if (row.state !== "pending" && row.state !== "doing" && row.state !== "done") continue;
-    entries.push({ title: row.title, state: row.state });
+    const parsed: PlanEntry = { title: row.title, state: row.state };
+    if (typeof row.note === "string" && row.note.trim() !== "") parsed.note = row.note;
+    entries.push(parsed);
   }
   return entries;
 }

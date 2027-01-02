@@ -179,6 +179,62 @@ describe("InlineWidgetCard", () => {
     clearWidgetAssetCache();
   });
 
+  it("posts the current locale in the sandbox mount message", async () => {
+    const { setLocale } = await import("@/shared/i18n");
+    setLocale("en-US");
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/content")) return new Response("<div>ok</div>", { status: 200 });
+      if (url.includes("/assets/base.css")) {
+        return new Response(":root{--ink:#0a0a0a}", { status: 200 });
+      }
+      if (url.includes("/assets/chart.js")) {
+        return new Response("window.Chart=function(){};", { status: 200 });
+      }
+      return new Response("", { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const view = render(() => <InlineWidgetCard card={widgetCard()} messageId="msg-locale" />);
+      const frame = await waitFor(() => {
+        const iframe = view.getByTitle("Compound Interest");
+        expect(iframe.tagName).toBe("IFRAME");
+        return iframe as HTMLIFrameElement;
+      });
+      const frameWindow = frame.contentWindow;
+      if (!frameWindow) throw new Error("frame contentWindow missing");
+      const postMessage = vi.spyOn(frameWindow, "postMessage");
+      await waitFor(() => {
+        expect(postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({ neha: "mount", locale: "en-US" }),
+          window.location.origin,
+        );
+      });
+
+      // A fresh mount after switching locale carries the current locale.
+      setLocale("zh-CN");
+      flush();
+      flush(() => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            source: frameWindow,
+            origin: window.location.origin,
+            data: { neha: "widget-ready" },
+          }),
+        );
+      });
+      await waitFor(() => {
+        expect(postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({ neha: "mount", locale: "zh-CN" }),
+          window.location.origin,
+        );
+      });
+    } finally {
+      setLocale("en-US");
+      flush();
+    }
+  });
+
   it("never puts a previous session's pending file in the next session's cache", async () => {
     const fetchFile = vi
       .spyOn(globalThis, "fetch")
