@@ -2215,6 +2215,72 @@ async fn insert_raw(home: &Path, seq: i64, kind: &str, class: &str) {
 }
 
 #[tokio::test]
+async fn v1_paused_and_user_stop_events_read_from_n_minus_one_records() {
+    let (_dir, home, store) = open().await;
+    let bot = Id::new();
+    let owner = Id::new();
+    let task = Id::new();
+    let run = Id::new();
+    let mut connection = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&home)
+            .create_if_missing(false),
+    )
+    .await
+    .unwrap();
+    let rows = [
+        (
+            1_i64,
+            "neha.run.finished",
+            Author::Bot(bot),
+            Some(owner),
+            serde_json::json!({
+                "run": run,
+                "status": "cancelled",
+                "reply": null,
+                "usage": null,
+                "error": null,
+                "stop_cause": "user_stop",
+                "tainted": false,
+                "external_taint": false,
+                "subagents_pending": false,
+            }),
+        ),
+        (
+            2_i64,
+            "neha.task.state_changed",
+            Author::User(owner),
+            None,
+            serde_json::json!({"task": task, "state": "paused", "by": owner}),
+        ),
+    ];
+    for (seq, kind, author, acting, data) in rows {
+        sqlx::query(
+            "INSERT INTO events (seq, kind, class, version, at, author, acting, command, data) \
+             VALUES (?, ?, 'authority', 1, 0, ?, ?, NULL, ?)",
+        )
+        .bind(seq)
+        .bind(kind)
+        .bind(serde_json::to_string(&author).unwrap())
+        .bind(acting.map(|id| id.to_string()))
+        .bind(data.to_string())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    connection.close().await.unwrap();
+
+    let page = store.reader().events_from(Seq::ZERO, 10).await.unwrap();
+    assert_eq!(page.events.len(), 2, "both N-1 v1 events must read");
+    assert!(page.events.iter().any(|event| {
+        event.kind == EventKind::RunFinished && event.data["stop_cause"] == "user_stop"
+    }));
+    assert!(page.events.iter().any(|event| {
+        event.kind == EventKind::TaskStateChanged && event.data["state"] == "paused"
+    }));
+}
+
+#[tokio::test]
 async fn routing_reads_requested_projection_rows_and_chunks_sqlite_ids() {
     let (_dir, home, store) = open().await;
     let pool = SqlitePool::connect(home.as_path().to_str().unwrap())

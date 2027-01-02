@@ -1088,6 +1088,13 @@ pub trait RecordBackend:
         Box::pin(async { Ok(true) })
     }
 
+    /// Whether every reader understands schema 85 paused Task and User Stop
+    /// writes (`min_reader_version >= 85`): `RunFinished.stop_cause` and
+    /// `TaskState::Paused`.
+    fn paused_task_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
+
     /// Whether every reader understands schema 82 Local Computer application
     /// policy writes (`min_reader_version >= 82`).
     ///

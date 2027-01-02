@@ -59,6 +59,7 @@ fn a_user_stopped_run_records_the_stop_cause_and_other_stops_leave_it_absent() {
         false,
         Some(RunStopCause::UserStop),
     );
+    assert_eq!(user_stop.version, 2, "a User Stop carries the new field");
     let decoded: RunFinished = serde_json::from_value(user_stop.data).unwrap();
     assert_eq!(decoded.status, neha_record::state::RunStatus::Cancelled);
     assert_eq!(decoded.stop_cause, Some(RunStopCause::UserStop));
@@ -72,6 +73,10 @@ fn a_user_stopped_run_records_the_stop_cause_and_other_stops_leave_it_absent() {
         Some(false),
         false,
         None,
+    );
+    assert_eq!(
+        other_stop.version, 1,
+        "other stops stay on the old event version"
     );
     let decoded: RunFinished = serde_json::from_value(other_stop.data).unwrap();
     assert_eq!(

@@ -24,10 +24,6 @@ Everyday work fits in a Chat. Once an undertaking splits into parallel tracks, s
 - **Pull before acting**: Before acting on a Board, a Bot reads the Canvas, the Task Thread, and the relevant Library Page instead of relying on a pushed note.
 - **One bounded handoff revisit**: A handoff MAY return to a Bot already on its chain once for clarification; a second return is refused.
 
-## Gaps
-
-- The `paused` Task state is specified but not yet implemented.
-
 ## User stories
 
 - [S5 · Open a Board when work grows](../USER-STORIES.md#s5--open-a-board-when-work-grows)

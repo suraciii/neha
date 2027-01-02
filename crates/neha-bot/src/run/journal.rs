@@ -189,6 +189,7 @@ pub fn finish_stopped_run(
         Author::Bot(bot),
         serde_json::to_value(data).expect("RunFinished serializes"),
     )
+    .at_version(if stop_cause.is_some() { 2 } else { 1 })
     .acting(acting)
 }
 

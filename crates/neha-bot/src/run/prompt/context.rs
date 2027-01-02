@@ -469,7 +469,7 @@ pub fn format_task_context(task: &neha_record::state::TaskView) -> Option<String
         TaskState::Paused => Some(format!(
             "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is `paused` because the User stopped \
              its Run. Wait for the User to continue; if the User explicitly asks to continue, \
-             call `task_set_state(task=\"{id}\", state=\"in_progress\")` and continue."
+             call `task_set_state(task=\"{id}\", state=\"in_progress\")` and continue.{title_note}"
         )),
         TaskState::Completed => Some(format!(
             "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is `completed`. If the User is only \

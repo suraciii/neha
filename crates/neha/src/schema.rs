@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 84;
+pub const SCHEMA_VERSION: i64 = 85;
 
 /// The Control Plane Host schema version this build writes.
 ///
@@ -242,6 +242,16 @@ pub const DEFERRED_WAKES_SCHEMA_VERSION: i64 = 83;
 /// `#[serde(deny_unknown_fields)]`, so writers must wait for
 /// `min_reader_version` to reach this version before emitting it.
 pub const THREAD_ARCHIVE_SCHEMA_VERSION: i64 = 84;
+
+/// Space schema version that added `RunFinished.stop_cause` and
+/// `TaskState::Paused`.
+///
+/// `RunFinished` and `TaskStateChanged` carry `#[serde(deny_unknown_fields)]`
+/// and `TaskState` is a closed enum, so a schema 84 reader cannot decode the
+/// new field or state. The new values are written at event versions 2 and 3
+/// and only once `min_reader_version` reaches this version, so a rolling
+/// upgrade never hands them to an N-1 reader.
+pub const PAUSED_TASK_SCHEMA_VERSION: i64 = 85;
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -265,6 +275,7 @@ const _: () = assert!(TASK_STATUS_HONESTY_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMPUTER_APP_POLICY_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DEFERRED_WAKES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(THREAD_ARCHIVE_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(PAUSED_TASK_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

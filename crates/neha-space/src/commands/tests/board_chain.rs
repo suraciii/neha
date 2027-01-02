@@ -2379,6 +2379,130 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
 }
 
 #[tokio::test]
+async fn a_paused_task_thread_refuses_process_event_wakes() {
+    use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+
+    let scope = ClaimSpace::open().await;
+    let computer = scope
+        .space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .bots
+        .get(&scope.bot)
+        .unwrap()
+        .computer;
+    scope
+        .space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(BackgroundProcessRow {
+            computer_id: computer,
+            session_id: "bg-paused".to_owned(),
+            bot_id: scope.bot,
+            chat_id: scope.group,
+            thread_id: Some(scope.root),
+            origin_message_id: scope.root,
+            origin_run_id: None,
+            externally_tainted: false,
+            acting_user_id: scope.owner,
+            owner_key: neha_bot::process_events::owner_key(
+                scope.group,
+                Some(scope.root),
+                scope.owner,
+            ),
+            label: "codex · paused".to_owned(),
+            command_summary: "codex exec 'paused'".to_owned(),
+            cwd: "/tmp/workspace".to_owned(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 1_000,
+            updated_at: 1_000,
+            exited_at: None,
+            expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
+        })
+        .await
+        .unwrap();
+    let account = crate::identity::Account {
+        id: scope.owner,
+        ..account(false)
+    };
+    crate::commands::run_stop(
+        &scope.space.context().runs_env(),
+        &account,
+        Id::new(),
+        "stop-bound".to_owned(),
+        scope.parent,
+    )
+    .await
+    .unwrap();
+    let task = scope
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(scope.task)
+        .await
+        .unwrap()
+        .expect("Task stays in tasks");
+    assert_eq!(task.state, neha::record::TaskState::Paused);
+
+    scope
+        .space
+        .plane
+        .store
+        .processes()
+        .mark_background_process_exited(computer, "bg-paused".to_owned(), Some(0), 2_000)
+        .await
+        .unwrap();
+    let outcome = neha_bot::run::process_wake::enqueue(
+        &scope.space.deps().plane,
+        computer,
+        "bg-paused",
+        neha_bot::run::process_wake::WakeKind::Ended {
+            exit_code: Some(0),
+            signal: None,
+            stop_reason: None,
+            snapshot: Some("done\n"),
+            stage: neha_bot::run::process_wake::EndStage::Confirmed,
+        },
+    )
+    .await;
+    assert_eq!(
+        outcome,
+        neha_bot::run::process_wake::WakeOutcome::Refused,
+        "a paused Task's Thread must not be woken by a background process exit"
+    );
+    let process_runs = scope
+        .space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .values()
+        .filter(|run| {
+            run.chat == scope.group && run.origin == neha::record::RunOrigin::ProcessEvent
+        })
+        .count();
+    assert_eq!(
+        process_runs, 0,
+        "no ProcessEvent wake Run may be queued for a paused Task's Thread"
+    );
+}
+
+#[tokio::test]
 async fn bot_host_verifies_board_task_and_process_event_origin_messages() {
     use neha::record::RunOrigin;
     use neha_bot::ports::{BotHost as _, RunOriginCheck, RunOriginMessage};

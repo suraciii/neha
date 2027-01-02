@@ -202,4 +202,21 @@ describe("TaskCardMenu task identity", () => {
     await waitFor(() => expect(menuItem("Mark complete")).toBeTruthy());
     expect(within(document.body).getAllByRole("separator")).toHaveLength(1);
   });
+
+  it("starts a paused Task by setting it Ready", async () => {
+    const command = vi.fn(async () => ({}));
+    const commands = { command } as unknown as Commands;
+    renderMenu({
+      task: () => taskOf("task-a", { state: "paused", assignee: null }),
+      commands,
+    });
+    const start = await waitFor(() => menuItem("Start"));
+    flush(() => fireEvent.click(start));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("task_set_state", {
+        task: "task-a",
+        state: "ready",
+      }),
+    );
+  });
 });

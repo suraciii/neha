@@ -385,6 +385,9 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   // Run events change a cached Conversation's Run projection and activity:
   // mark the inactive cache dirty and retire an activity a finished Run owned.
   if (event.kind.startsWith("neha.run.")) {
+    // The Acting User is a Run-level fact the first Run event names, so it is
+    // kept before any Run branch reads the Run or builds its stopped row.
+    if (eventRun !== null) host.registry.noteActing?.(eventRun, event.acting);
     const owner = chat ?? (eventRun ? host.registry.chatOf(eventRun) : null) ?? null;
     if (
       owner !== null &&
