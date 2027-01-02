@@ -871,13 +871,13 @@ async fn mcp_tools_lists_caches_and_enforces_visibility_over_websocket() {
     assert_eq!(second, first);
     assert_eq!(list_count(), 1, "the second command uses the cache");
 
-    // A Space server is visible to every Member, but each reader has a cache
-    // entry of their own.
+    // A Space server is visible to every Member. With no credential to tell
+    // readers apart, the anonymous cache entry is shared across them.
     let member_token = add_joined_account(&running, "Grace").await;
     let mut member = open_socket(&running, &member_token).await;
     let shown = command(&mut member, Id::new(), CommandCall::McpTools { server }).await;
     assert_eq!(shown["connected"], json!(true));
-    assert_eq!(list_count(), 2);
+    assert_eq!(list_count(), 1, "the anonymous entry is shared");
 
     // A User server is readable only by its owner.
     let personal = command(
