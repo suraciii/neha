@@ -76,6 +76,7 @@ import {
   createMediaQuery,
   createNowTicker,
   holdFocusIn,
+  isModalOpen,
   isTopShortcutLayer,
   openShortcutLayer,
   useReducedMotion,
@@ -142,6 +143,10 @@ export interface BoardRequestsSheetProps {
   // the local queue cannot show (for example an old-generation mute whose
   // unmute event was missed) must not be reported as a cleared round.
   waitingRequests?: number;
+  // Whether waitingRequests is a current-generation explicit total rather than
+  // an older Space's local fallback. An explicit total is authoritative over
+  // an older trusted count; the fallback keeps temporarily unknown members.
+  waitingRequestsAuthoritative?: boolean;
   tasks?: TaskView[];
   pageEvents?: number;
   soloLocal?: boolean;
@@ -349,6 +354,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   const [otherSpacesWaiting, setOtherSpacesWaiting] = createSignal(0);
   const [suspendedHandled, setSuspendedHandled] = createSignal(false);
   const questionDrafts = new Map<string, QuestionDraft>();
+  const replyDrafts = new Map<string, string>();
+  const outgoingDrafts = new Map<string, OutgoingDraftValues>();
   const [drag, setDrag] = createSignal<{ dx: number; dy: number } | null>(null);
 
   createEffect(
@@ -372,6 +379,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   let motionTimer: number | undefined;
   let suspendedKey: string | null = null;
   let suspendedHidden = false;
+  let pendingSelection: string | null = null;
   let lastHiddenKeys = new Set<string>();
   let computersRequested = false;
   let disposed = false;
@@ -505,7 +513,18 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       if (hidden.has(key) && !muted.has(key) && trustedUnmuted.has(key)) retainedUnknown += 1;
     }
     const authoritative = props.waitingRequests;
-    if (authoritative === undefined) return Math.max(0, orderKeys.length - muted.size);
+    if (authoritative === undefined) {
+      return orderKeys.filter((key) => !muted.has(key)).length;
+    }
+    if (props.waitingRequestsAuthoritative === true) {
+      // A current-generation explicit total is the same number the card and
+      // inbox read; only operable visible cards can raise it, never an older
+      // trusted count or an unhydrated local order.
+      const handled = handledKeys();
+      const knownOpen = knownKeys().some((key) => !handled.has(key));
+      if (!knownOpen && handled.size > 0) return 0;
+      return Math.max(visibleKeys.length, authoritative);
+    }
     return Math.max(visibleKeys.length, Math.min(authoritative, orderKeys.length), retainedUnknown);
   });
   const showFinish = () => visibleOrder().length === 0 || finishPreview() || currentItem() === null;
@@ -609,6 +628,23 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (questionId !== null) questionDrafts.delete(questionId);
   }
 
+  function rememberReplyDraft(key: string, text: string): void {
+    if (text === "") replyDrafts.delete(key);
+    else replyDrafts.set(key, text);
+  }
+
+  function clearReplyDraft(key: string): void {
+    replyDrafts.delete(key);
+  }
+
+  function rememberOutgoingDraft(key: string, values: OutgoingDraftValues): void {
+    outgoingDrafts.set(key, values);
+  }
+
+  function clearOutgoingDraft(key: string): void {
+    outgoingDrafts.delete(key);
+  }
+
   function flashNotice(message: string | null) {
     setRemovedNotice(message === null ? null : { text: message });
     if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
@@ -641,19 +677,33 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       const currentOrder = untrack(order);
       const nextOrder = currentOrder.filter((known) => known !== key);
       const active = untrack(currentKey);
+      const visible = new Set(untrack(visibleOrder).filter((candidate) => candidate !== key));
+      const requested = pendingSelection;
+      pendingSelection = null;
       let nextKey = active;
       if (
+        requested !== null &&
+        requested !== key &&
+        nextOrder.includes(requested) &&
+        visible.has(requested)
+      ) {
+        // A manual choice made during the receipt animation wins when its
+        // target is still visible and queued; a hidden or removed target falls
+        // back to the answered card's nearest visible neighbour.
+        nextKey = requested;
+      } else if (
         active === key ||
         active === null ||
         !nextOrder.includes(active) ||
         untrack(hiddenKeys).has(active)
       ) {
-        const visible = new Set(untrack(visibleOrder).filter((candidate) => candidate !== key));
         // Anchor at the answered card in the pre-answer order so the next
         // visible neighbour wins instead of falling back to the queue head.
         nextKey = nearestVisibleKey(currentOrder, key, visible);
       }
       clearQuestionDraft(key);
+      clearReplyDraft(key);
+      clearOutgoingDraft(key);
       setHandledKeys((known) => {
         const next = new Set(known);
         next.add(key);
@@ -1375,10 +1425,20 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     openApprovalsSettings: props.onOpenApprovalsSettings,
   };
 
-  function selectKey(key: string | null): void {
-    if (key === null) return;
-    if (hiddenKeys().has(key)) return;
-    if (busyKey() !== null || settling() !== null || moving()) return;
+  function selectKey(key: string | null): boolean {
+    if (key === null) return false;
+    if (hiddenKeys().has(key)) return false;
+    if (settling() !== null) {
+      const settlingKey = settling()?.key ?? null;
+      if (key !== settlingKey) pendingSelection = key;
+      setError(null);
+      setFinishPreview(false);
+      setPreviewSection(null);
+      setDirectoryOpen(false);
+      return key !== settlingKey;
+    }
+    if (busyKey() !== null || moving()) return false;
+    pendingSelection = null;
     if (key !== currentKey()) setCurrentKey(key);
     // An explicit choice (even selecting the same card again) outranks a card
     // that was withheld earlier: when it comes back it joins the queue without
@@ -1388,6 +1448,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     setFinishPreview(false);
     setPreviewSection(null);
     setDirectoryOpen(false);
+    return true;
   }
 
   function goNext(): void {
@@ -1764,10 +1825,9 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   };
 
   function jumpToQueue(key: string): void {
+    if (!selectKey(key)) return;
     setFinishPreview(false);
     setPreviewSection(null);
-    selectKey(key);
-    setDirectoryOpen(false);
   }
 
   let dialogOpener: HTMLElement | null = null;
@@ -2292,7 +2352,13 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
               vaultEntries={props.vaultEntries}
               tasks={props.tasks}
               pageEvents={props.pageEvents}
-              active={options.active !== false && props.suspended !== true}
+              active={
+                options.active !== false &&
+                props.suspended !== true &&
+                !helpOpen() &&
+                !directoryOpen() &&
+                previewPage() === null
+              }
               pending={options.pending === true || pending()}
               offline={offline()}
               localComputer={localComputer()}
@@ -2303,6 +2369,21 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
               questionDraft={(questionId) => questionDrafts.get(questionId)}
               onQuestionDraftChange={(questionId, draft) =>
                 rememberQuestionDraft(questionId, draft)
+              }
+              replyDraft={(itemKey) => replyDrafts.get(itemKey)}
+              onReplyDraftChange={(itemKey, text) => rememberReplyDraft(itemKey, text)}
+              outgoingDraft={(itemKey) => outgoingDrafts.get(itemKey)}
+              onOutgoingDraftChange={(itemKey, values) => rememberOutgoingDraft(itemKey, values)}
+              shortcutsEnabled={
+                options.active !== false
+                  ? () =>
+                      props.suspended !== true &&
+                      !helpOpen() &&
+                      !directoryOpen() &&
+                      previewPage() === null &&
+                      !isModalOpen() &&
+                      isTopShortcutLayer("triage")
+                  : undefined
               }
               onTakeOver={options.active !== false ? takeOver : undefined}
               onReplyBusyChange={(busy) => {

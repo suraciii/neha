@@ -96,6 +96,9 @@ interface GroupApprovalCardProps {
   pending?: boolean;
   offline?: boolean;
   draftEditable?: boolean;
+  initialDraft?: Partial<OutgoingDraftValues>;
+  onDraftChange?: (values: OutgoingDraftValues) => void;
+  onTakeOver?: () => void;
   // The source Thread a Group main-stream card belongs to. Absent inside a
   // Thread and on a Board, so those draw nothing.
   threadSource?: ApprovalThreadSource;
@@ -943,6 +946,9 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
             canAnswer={props.canAnswer === true}
             noticeKind={noticeKind()}
             waitingName={props.waitingName}
+            initialValues={props.initialDraft}
+            onDraftChange={props.onDraftChange}
+            onTakeOver={props.onTakeOver}
             onSend={(values) =>
               props.onDecide?.(
                 props.approval,

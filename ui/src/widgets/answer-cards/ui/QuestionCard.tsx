@@ -73,6 +73,10 @@ interface QuestionCardProps {
   // An explicit choice, note edit, or answer is the reader taking over this
   // card; a host with an automatic return-restore cancels that intent.
   onTakeOver?: () => void;
+  // Whether this card may answer document-level shortcuts right now. A host
+  // with covering dialogs or another top keyboard layer passes a reactive
+  // check so keys never reach a card behind an overlay.
+  shortcutsEnabled?: () => boolean;
 }
 
 const optionLetter = (index: number) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[index] ?? String(index + 1);
@@ -120,11 +124,18 @@ export default function QuestionCard(props: QuestionCardProps) {
   let committingSync = false;
   const [committing, setCommitting] = createSignal(false);
   const [pendingOption, setPendingOption] = createSignal<number | null>(null);
+  // A draft restored by the host is not a submission the reader confirmed in
+  // this card instance. Any explicit choice or edit takes the card over first.
+  const [owned, setOwned] = createSignal(false);
   let commitFallback: ReturnType<typeof setTimeout> | undefined;
   let textField: HTMLTextAreaElement | undefined;
   let cardEl: HTMLElement | undefined;
   const token = Symbol("question-card");
-  const takeOver = () => props.onTakeOver?.();
+  const ownershipRequired = () => props.onTakeOver !== undefined;
+  const takeOver = () => {
+    setOwned(true);
+    props.onTakeOver?.();
+  };
 
   const releaseCommit = (clearOption = true) => {
     committingSync = false;
@@ -310,7 +321,8 @@ export default function QuestionCard(props: QuestionCardProps) {
     if (mode() === "multi") return picked().length > 0 || text().trim() !== "";
     return option() !== null || text().trim() !== "";
   };
-  const canSubmit = () => mine() && waiting() && !busy() && hasAnswer();
+  const canSubmit = () =>
+    mine() && waiting() && !busy() && hasAnswer() && (!ownershipRequired() || owned());
 
   const submitAnswer = () => {
     if (!canSubmit()) return;
@@ -353,6 +365,7 @@ export default function QuestionCard(props: QuestionCardProps) {
 
   function onKeyDown(event: KeyboardEvent) {
     if (props.inactive === true) return;
+    if (props.shortcutsEnabled !== undefined && !props.shortcutsEnabled()) return;
     if (!waiting() || !mine() || busy()) return;
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat)
       return;
@@ -377,7 +390,10 @@ export default function QuestionCard(props: QuestionCardProps) {
     if (index >= options().length) return;
     event.preventDefault();
     if (mode() === "multi") togglePicked(index);
-    else setOption(index);
+    else {
+      takeOver();
+      setOption(index);
+    }
   }
 
   const renderField = (field: QuestionFieldView) => {
@@ -434,6 +450,7 @@ export default function QuestionCard(props: QuestionCardProps) {
               placeholder={field.placeholder ?? undefined}
               maxlength={4000}
               disabled={busy()}
+              onFocus={() => takeOver()}
               onInput={(event) => setFieldText(field.id, event.currentTarget.value)}
             />
           </Field>
@@ -453,7 +470,10 @@ export default function QuestionCard(props: QuestionCardProps) {
               value={value()}
               label={field.label}
               disabled={busy()}
-              onClear={() => updateAnswer(field.id, null)}
+              onClear={() => {
+                takeOver();
+                updateAnswer(field.id, null);
+              }}
               onChange={(next) => {
                 if (next === "yes" || next === "no") setBoolean(field.id, next === "yes");
               }}
@@ -682,6 +702,7 @@ export default function QuestionCard(props: QuestionCardProps) {
                 rows={2}
                 disabled={busy()}
                 value={text()}
+                onFocus={() => takeOver()}
                 onInput={(event) => {
                   takeOver();
                   setText(event.currentTarget.value);
@@ -699,6 +720,7 @@ export default function QuestionCard(props: QuestionCardProps) {
                 rows={2}
                 disabled={busy()}
                 value={text()}
+                onFocus={() => takeOver()}
                 onInput={(event) => {
                   takeOver();
                   setText(event.currentTarget.value);
@@ -718,7 +740,11 @@ export default function QuestionCard(props: QuestionCardProps) {
                 the field holds words, which keeps a chosen row, a typed answer,
                 and a keyboard choice visible and sendable. */}
             <Show when={!hidesSend()}>
-              <Button variant="primary" type="submit" disabled={busy() || !hasAnswer()}>
+              <Button
+                variant="primary"
+                type="submit"
+                disabled={busy() || !hasAnswer() || (ownershipRequired() && !owned())}
+              >
                 {props.embedded ? t("group.question.submit") : t("chat.question.send")}
               </Button>
             </Show>

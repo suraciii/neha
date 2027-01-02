@@ -130,6 +130,9 @@ interface ApprovalCardProps {
   // Whether this Space can accept edited outgoing draft values. An older Space
   // keeps the draft read-only and only sends it as written.
   draftEditable?: boolean;
+  initialDraft?: Partial<OutgoingDraftValues>;
+  onDraftChange?: (values: OutgoingDraftValues) => void;
+  onTakeOver?: () => void;
   // The source Thread a Group main-stream card belongs to. Absent in a
   // one-to-one Chat, inside a Thread, and on a Board, so those draw nothing.
   threadSource?: ApprovalThreadSource;
@@ -1566,6 +1569,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
             subagentTitle={props.approval.subagent_title}
             threadSource={props.threadSource}
             headerAction={settingsButton()}
+            initialValues={props.initialDraft}
+            onDraftChange={props.onDraftChange}
+            onTakeOver={props.onTakeOver}
             onSend={(values) =>
               props.onDecide(
                 props.approval,

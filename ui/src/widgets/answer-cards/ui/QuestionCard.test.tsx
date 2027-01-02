@@ -51,6 +51,7 @@ interface ViewOptions {
   direct?: boolean;
   waitDirect?: boolean;
   initialDraft?: Partial<QuestionDraft>;
+  onTakeOver?: () => void;
 }
 
 const multiInput: RawQuestionInput = {
@@ -92,6 +93,7 @@ function view(overrides: QuestionOverrides = {}, options: ViewOptions = {}) {
       direct={options.direct}
       waitDirect={options.waitDirect}
       initialDraft={options.initialDraft}
+      onTakeOver={options.onTakeOver}
       onDraftChange={onDraftChange}
       onDecide={decide}
     />
@@ -794,6 +796,36 @@ describe("QuestionCard keyboard", () => {
 
     pressKey("Enter", { ctrlKey: true });
     expect(decisionOf(screen)).toEqual({ kind: "answered", text: "Staging", option: 0 });
+  });
+
+  it("requires an explicit takeover before a restored draft can be submitted", () => {
+    const onTakeOver = vi.fn();
+    const screen = view({}, { initialDraft: { option: 0 }, onTakeOver });
+    expect(button(screen, "Send").disabled).toBe(true);
+    pressKey("Enter", { ctrlKey: true });
+    expect(screen.decide).not.toHaveBeenCalled();
+    expect(onTakeOver).not.toHaveBeenCalled();
+
+    // A letter choice takes the card over first, then the shortcut submits
+    // the choice the reader just made.
+    pressKey("b");
+    expect(onTakeOver).toHaveBeenCalledTimes(1);
+    expect(button(screen, "Production").getAttribute("aria-pressed")).toBe("true");
+    expect(button(screen, "Send").disabled).toBe(false);
+    pressKey("Enter", { ctrlKey: true });
+    expect(decisionOf(screen)).toEqual({ kind: "answered", text: "Production", option: 1 });
+
+    cleanup();
+    const noteTakeOver = vi.fn();
+    const noteScreen = view({}, { initialDraft: { text: "Old note" }, onTakeOver: noteTakeOver });
+    pressKey("Enter", { ctrlKey: true });
+    expect(noteScreen.decide).not.toHaveBeenCalled();
+    const note = noteScreen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
+    flush(() => note.focus());
+    expect(noteTakeOver).toHaveBeenCalledTimes(1);
+    expect(button(noteScreen, "Send").disabled).toBe(false);
+    flush(() => fireEvent.click(button(noteScreen, "Send")));
+    expect(decisionOf(noteScreen)).toEqual({ kind: "answered", text: "Old note" });
   });
 
   it("toggles multi-select checkboxes with A–F and skips typing targets", () => {

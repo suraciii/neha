@@ -60,6 +60,9 @@ export interface OutgoingDraftCardProps {
   onSend?: (values: OutgoingDraftValues) => void;
   onDecline?: () => void;
   onOpenConversation?: () => void;
+  initialValues?: Partial<OutgoingDraftValues>;
+  onDraftChange?: (values: OutgoingDraftValues) => void;
+  onTakeOver?: () => void;
 }
 
 // One editable outgoing draft: the User checks recipient, subject, and body,
@@ -67,9 +70,12 @@ export interface OutgoingDraftCardProps {
 // fields read-only and sends the original draft. Once answered, the card
 // freezes on the final values and can only be copied.
 export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
-  const [to, setTo] = createSignal(untrack(() => props.draft.values.to));
-  const [subject, setSubject] = createSignal(untrack(() => props.draft.values.subject ?? ""));
-  const [body, setBody] = createSignal(untrack(() => props.draft.values.body));
+  const initial = untrack(() => props.initialValues);
+  const [to, setTo] = createSignal(untrack(() => initial?.to ?? props.draft.values.to));
+  const [subject, setSubject] = createSignal(
+    untrack(() => initial?.subject ?? props.draft.values.subject ?? ""),
+  );
+  const [body, setBody] = createSignal(untrack(() => initial?.body ?? props.draft.values.body));
 
   let shownCard = untrack(() => props.cardKey);
   createEffect(
@@ -115,6 +121,10 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
     subject: mapped("subject") ? subject() : undefined,
     body: mapped("body") ? body() : "",
   });
+  const edited = () => {
+    props.onTakeOver?.();
+    props.onDraftChange?.(currentValues());
+  };
   const validation = () => validateOutgoingDraft(currentValues(), props.draft.kind);
   const errorText = (error: keyof typeof OUTGOING_DRAFT_ERROR_KEYS | null) =>
     editableNow() && error !== null && error !== undefined
@@ -237,7 +247,10 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
                 ? "outgoingDraft.to.placeholder"
                 : "outgoingDraft.to.placeholder.other",
             )}
-            onInput={(event) => setTo(event.currentTarget.value)}
+            onInput={(event) => {
+              setTo(event.currentTarget.value);
+              edited();
+            }}
           />
         </Field>
         <Show when={mapped("subject")}>
@@ -250,7 +263,10 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
               readonly={!editableNow()}
               disabled={props.pending === true && editableNow()}
               placeholder={t("outgoingDraft.subject.placeholder")}
-              onInput={(event) => setSubject(event.currentTarget.value)}
+              onInput={(event) => {
+                setSubject(event.currentTarget.value);
+                edited();
+              }}
             />
           </Field>
         </Show>
@@ -264,7 +280,10 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
               readonly={!editableNow()}
               disabled={props.pending === true && editableNow()}
               placeholder={t("outgoingDraft.body.placeholder")}
-              onInput={(event) => setBody(event.currentTarget.value)}
+              onInput={(event) => {
+                setBody(event.currentTarget.value);
+                edited();
+              }}
             />
           </Field>
         </Show>

@@ -144,6 +144,11 @@ export interface ConversationSliceProps {
   // never discards the reader's words; returning to the card restores them.
   questionDraft?: (questionId: string) => Partial<QuestionDraft> | undefined;
   onQuestionDraftChange?: (questionId: string, draft: QuestionDraft) => void;
+  replyDraft?: (itemKey: string) => string | undefined;
+  onReplyDraftChange?: (itemKey: string, text: string) => void;
+  outgoingDraft?: (itemKey: string) => Partial<OutgoingDraftValues> | undefined;
+  onOutgoingDraftChange?: (itemKey: string, values: OutgoingDraftValues) => void;
+  shortcutsEnabled?: () => boolean;
   onTakeOver?: () => void;
   actions: TriageConversationActions;
 }
@@ -213,11 +218,14 @@ function TriageReply(props: {
   commands: Commands;
   offline: boolean;
   focusToken: number;
+  initialDraft?: string;
+  onDraftChange?: (text: string) => void;
+  onTakeOver?: () => void;
   onBusyChange?: (busy: boolean) => void;
   onFocusChange?: (focused: boolean) => void;
   sendReply: (item: TriageItem, text: string) => Promise<void>;
 }) {
-  const [draft, setDraft] = createSignal("");
+  const [draft, setDraft] = createSignal(untrack(() => props.initialDraft ?? ""));
   const [sending, setSending] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [restore, setRestore] = createSignal<{
@@ -244,7 +252,9 @@ function TriageReply(props: {
     pendingSelection = undefined;
     const current = draft();
     const insertion = insertDictationText(current, text, selection?.start, selection?.end);
+    props.onTakeOver?.();
     setDraft(insertion.value);
+    props.onDraftChange?.(insertion.value);
     if (info.polished && info.rawText !== text) {
       setRestore({
         start: insertion.start,
@@ -295,7 +305,9 @@ function TriageReply(props: {
     setRestore(null);
     const restored = applyDictationRestore(draft(), info);
     if (restored === null) return;
+    props.onTakeOver?.();
     setDraft(restored.value);
+    props.onDraftChange?.(restored.value);
     queueMicrotask(() => {
       if (!input) return;
       input.focus();
@@ -347,6 +359,7 @@ function TriageReply(props: {
       await props.sendReply(props.item, text);
       setDraft("");
       setRestore(null);
+      props.onDraftChange?.("");
     } catch (reason) {
       setError(messageFor(reason));
     } finally {
@@ -483,7 +496,9 @@ function TriageReply(props: {
             onBlur={() => props.onFocusChange?.(false)}
             onInput={(event) => {
               replyTouched = true;
+              props.onTakeOver?.();
               setDraft(event.currentTarget.value);
+              props.onDraftChange?.(event.currentTarget.value);
               if (error() !== null) setError(null);
             }}
             onKeyDown={onKeyDown}
@@ -939,6 +954,7 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                 closed={question().closed}
                 direct={props.item.conversationKind === "chat"}
                 inactive={props.active === false}
+                shortcutsEnabled={props.shortcutsEnabled}
                 offline={props.offline === true}
                 actingName={
                   userName(question().acting) ??
@@ -990,6 +1006,11 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                         pending={props.pending === true}
                         offline={props.offline === true}
                         draftEditable={draftEditable()}
+                        initialDraft={props.outgoingDraft?.(props.item.key)}
+                        onDraftChange={(values) =>
+                          props.onOutgoingDraftChange?.(props.item.key, values)
+                        }
+                        onTakeOver={props.onTakeOver}
                         onDecide={(decided, allow, lasting, outgoingDraft) => {
                           const source = props.item.entry;
                           if (source?.kind === "approval") {
@@ -1018,6 +1039,11 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                     pending={props.pending === true}
                     offline={props.offline === true}
                     draftEditable={draftEditable()}
+                    initialDraft={props.outgoingDraft?.(props.item.key)}
+                    onDraftChange={(values) =>
+                      props.onOutgoingDraftChange?.(props.item.key, values)
+                    }
+                    onTakeOver={props.onTakeOver}
                     computers={props.computers}
                     onPermissionGuide={(approval, permission) =>
                       requestComputerPermissionGuide(props.commands, approval, permission)
@@ -1051,6 +1077,7 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                 pending={props.pending === true}
                 offline={props.offline === true}
                 showInlineDecline
+                onTakeOver={props.onTakeOver}
                 onSave={(card, submission) => {
                   const source = props.item.entry;
                   if (source?.kind === "credential") {
@@ -1205,6 +1232,9 @@ export default function ConversationSlice(props: ConversationSliceProps) {
               commands={props.commands}
               offline={props.offline === true}
               focusToken={props.focusReplyToken ?? 0}
+              initialDraft={props.replyDraft?.(props.item.key)}
+              onDraftChange={(text) => props.onReplyDraftChange?.(props.item.key, text)}
+              onTakeOver={props.onTakeOver}
               onBusyChange={props.onReplyBusyChange}
               onFocusChange={props.onReplyFocusChange}
               sendReply={props.actions.sendReply}

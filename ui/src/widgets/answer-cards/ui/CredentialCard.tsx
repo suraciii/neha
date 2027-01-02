@@ -74,6 +74,7 @@ interface CredentialCardProps {
   // Shows a quiet Decline beside Open for surfaces that answer without opening
   // the dialog. Defaults off, so the chat stream keeps its single Open control.
   showInlineDecline?: boolean;
+  onTakeOver?: () => void;
 }
 
 export interface CredentialDialogProps {
@@ -87,6 +88,7 @@ export interface CredentialDialogProps {
   readOnly?: boolean;
   offline?: boolean;
   restoreFocus?: () => HTMLElement | undefined;
+  onTakeOver?: () => void;
   onClose: () => void;
   onSave: (request: VaultRequest, submission: CredentialSubmission) => CredentialActionOutcome;
   onGrant: (request: VaultRequest, entry: string, persistent: boolean) => CredentialActionOutcome;
@@ -386,6 +388,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
   }
 
   function updateValues(next: Record<string, unknown>, nextSecrets: Record<string, string>): void {
+    props.onTakeOver?.();
     setValues(next);
     setSecrets(nextSecrets);
     if (Object.keys(errors()).length > 0) setErrors({});
@@ -584,6 +587,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
                   value={value()}
                   disabled={blocked()}
                   onInput={(event) => {
+                    props.onTakeOver?.();
                     setValue(event.currentTarget.value);
                     if (submitError() !== null) setSubmitError(null);
                   }}
@@ -764,6 +768,7 @@ export default function CredentialCard(props: CredentialCardProps) {
     if (!waiting() || props.readOnly || props.offline === true || props.pending || declining())
       return;
     setDeclineError(null);
+    props.onTakeOver?.();
     if (props.onOpen) {
       props.onOpen(openTrigger);
       return;
@@ -911,6 +916,7 @@ export default function CredentialCard(props: CredentialCardProps) {
           readOnly={props.readOnly}
           offline={props.offline === true}
           restoreFocus={() => (openTrigger?.isConnected ? openTrigger : cardEl)}
+          onTakeOver={props.onTakeOver}
           onClose={() => setOpen(false)}
           onSave={props.onSave}
           onGrant={props.onGrant}
