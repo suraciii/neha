@@ -526,6 +526,51 @@ describe("InlineWidgetCard", () => {
     );
   });
 
+  it("traps focus and covers siblings while expanded, then releases on collapse", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<div>focus</div>", { status: 200 })),
+    );
+    const view = render(() => (
+      <div class="scenario">
+        <button type="button">Outside</button>
+        <div class="widget-host">
+          <InlineWidgetCard card={widgetCard()} messageId="msg-focus-trap" />
+        </div>
+      </div>
+    ));
+    const outside = view.getByRole("button", { name: "Outside" });
+    const expandBtn = view.getByRole("button", { name: "Expand" });
+
+    flush(() => fireEvent.click(expandBtn));
+    const dialog = view.getByRole("dialog", { name: "Compound Interest" });
+    expect(dialog.classList.contains("widget-card")).toBe(true);
+    expect(dialog.classList.contains("widget-card--expanded")).toBe(true);
+    expect(dialog.classList.contains("card")).toBe(false);
+    expect(outside.hasAttribute("inert")).toBe(true);
+
+    // A stray focus outside the panel is pulled back to the dialog's control.
+    outside.focus();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    // Tab from outside the panel is intercepted and lands on the first control.
+    (document.activeElement as HTMLElement).blur();
+    const tab = new KeyboardEvent("keydown", { key: "Tab", cancelable: true, bubbles: true });
+    flush(() => document.dispatchEvent(tab));
+    expect(tab.defaultPrevented).toBe(true);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    // Collapsing releases both the focus trap and the inert siblings.
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Close expanded view" })));
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(outside.hasAttribute("inert")).toBe(false);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Expand" })),
+    );
+    outside.focus();
+    expect(document.activeElement).toBe(outside);
+  });
+
   it("clamps inline resize messages to the 640px display cap", async () => {
     vi.stubGlobal(
       "fetch",
@@ -707,5 +752,37 @@ describe("InlineWidgetCard styles", () => {
       "min(640px, 72dvh)",
     ]);
     expect(viewportRules.map((rule) => mediaQueries(rule))).toEqual([[]]);
+  });
+
+  it("gives the inline shell its card radius, elevation, and forced-colors outline", () => {
+    const sheets = readAllSheets();
+    const path = "widgets/answer-cards/ui/InlineWidgetCard.css";
+    const shell = findRules(
+      ".widget-card:not(.widget-card--expanded)",
+      { path, layer: "primitives" },
+      sheets,
+    );
+    const base = shell.find((rule) => mediaQueries(rule).length === 0);
+    if (!base) throw new Error("missing base inline widget shell rule");
+    expect(declValue(base, "border-radius")).toBe("var(--r-xl)");
+    expect(declValue(base, "box-shadow")).toBe("var(--elev-card)");
+    const phone = shell.find((rule) =>
+      mediaQueries(rule).some((query) => /max-width:\s*560px/.test(query)),
+    );
+    if (!phone) throw new Error("missing phone inline widget shell rule");
+    expect(declValue(phone, "border-radius")).toBe("var(--r-card-phone)");
+    const forcedShell = shell.find((rule) =>
+      mediaQueries(rule).some((query) => /forced-colors:\s*active/.test(query)),
+    );
+    if (!forcedShell) throw new Error("missing forced-colors inline widget shell rule");
+    expect(declValue(forcedShell, "box-shadow")).toBe("none");
+
+    const forcedCard = findRules(
+      ".widget-card",
+      { path, layer: "pages", media: /forced-colors:\s*active/ },
+      sheets,
+    );
+    expect(forcedCard.map((rule) => declValue(rule, "outline"))).toEqual(["1px solid CanvasText"]);
+    expect(forcedCard.map((rule) => declValue(rule, "border"))).toEqual([undefined]);
   });
 });
