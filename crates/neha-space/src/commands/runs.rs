@@ -277,8 +277,21 @@ pub(crate) async fn run_stop(
             )
             .await
             .map_err(store_error)?;
-            let mut drafts =
-                crate::commands::cleanup::stop_end_events(context.core, active).await?;
+            // During a PostgreSQL rolling upgrade, an N-1 reader cannot decode
+            // the new stop cause or `paused`; keep the pre-PR behavior until
+            // every reader understands them.
+            let paused_writable = context
+                .core
+                .store
+                .paused_task_writable()
+                .await
+                .map_err(store_error)?;
+            let mut drafts = crate::commands::cleanup::stop_end_events_with_cause(
+                context.core,
+                active,
+                paused_writable.then_some(neha::record::RunStopCause::UserStop),
+            )
+            .await?;
             {
                 let state = context
                     .core
@@ -429,9 +442,11 @@ async fn refuse_unreadable_claim(context: &RunsEnv<'_>, run: Id) -> Result<(), A
 /// Ends a Board Task whose binding Run already finished.
 ///
 /// The Run keeps its recorded end: a second `RunFinished` would rewrite the
-/// work it did. The Task settles to `ready` instead, and every live child or
-/// queued delivery of its claim ends in the same transaction, because a Task
-/// that returns to the Board owns no lane any more.
+/// work it did. The User stopped the Task's remaining work, so the Task
+/// settles to `paused`, and every live child or queued delivery of its claim
+/// ends in the same transaction, because a paused Task owns no lane any more.
+/// While schema 85 is not yet writable during a rolling upgrade, it settles to
+/// `ready` as before so no N-1 reader sees `paused`.
 async fn settle_bound_task(
     context: &RunsEnv<'_>,
     account: &Account,
@@ -462,20 +477,34 @@ async fn settle_bound_task(
     // the whole claim before anything is written.
     let chain =
         crate::commands::resolve_claim(context.core.store, context.core.state, &view).await?;
-    let mut drafts = vec![EventDraft::new(
-        EventKind::TaskStateChanged,
-        Author::User(account.id),
-        serde_json::to_value(neha::record::TaskStateChanged {
-            task: view.task,
-            state: neha::record::TaskState::Ready,
-            run: None,
-            bot: None,
-            by: view.owner,
-            reason: Some("the Task's remaining work was stopped".to_owned()),
-            source: Some(neha::record::TaskTransitionSource::User),
-        })
-        .map_err(crate::commands::json_error)?,
-    )];
+    let paused_writable = context
+        .core
+        .store
+        .paused_task_writable()
+        .await
+        .map_err(store_error)?;
+    let state = if paused_writable {
+        neha::record::TaskState::Paused
+    } else {
+        neha::record::TaskState::Ready
+    };
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::User(account.id),
+            serde_json::to_value(neha::record::TaskStateChanged {
+                task: view.task,
+                state,
+                run: None,
+                bot: None,
+                by: view.owner,
+                reason: Some("the Task's remaining work was stopped".to_owned()),
+                source: Some(neha::record::TaskTransitionSource::User),
+            })
+            .map_err(crate::commands::json_error)?,
+        )
+        .at_version(if paused_writable { 3 } else { 1 }),
+    ];
     let ending_ids: Vec<Id> = {
         let state = context
             .core

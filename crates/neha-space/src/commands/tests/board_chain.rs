@@ -900,6 +900,7 @@ fn the_last_delivery_the_budget_allows_still_reads_its_results_and_settles_the_t
     let snapshot = crate::board::Snapshot {
         chain,
         bound: Some(RunStatus::Succeeded),
+        bound_stop_cause: None,
         waiting: false,
         active_children: 0,
         undelivered: 0,
@@ -2378,6 +2379,130 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
 }
 
 #[tokio::test]
+async fn a_paused_task_thread_refuses_process_event_wakes() {
+    use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+
+    let scope = ClaimSpace::open().await;
+    let computer = scope
+        .space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .bots
+        .get(&scope.bot)
+        .unwrap()
+        .computer;
+    scope
+        .space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(BackgroundProcessRow {
+            computer_id: computer,
+            session_id: "bg-paused".to_owned(),
+            bot_id: scope.bot,
+            chat_id: scope.group,
+            thread_id: Some(scope.root),
+            origin_message_id: scope.root,
+            origin_run_id: None,
+            externally_tainted: false,
+            acting_user_id: scope.owner,
+            owner_key: neha_bot::process_events::owner_key(
+                scope.group,
+                Some(scope.root),
+                scope.owner,
+            ),
+            label: "codex · paused".to_owned(),
+            command_summary: "codex exec 'paused'".to_owned(),
+            cwd: "/tmp/workspace".to_owned(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 1_000,
+            updated_at: 1_000,
+            exited_at: None,
+            expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
+        })
+        .await
+        .unwrap();
+    let account = crate::identity::Account {
+        id: scope.owner,
+        ..account(false)
+    };
+    crate::commands::run_stop(
+        &scope.space.context().runs_env(),
+        &account,
+        Id::new(),
+        "stop-bound".to_owned(),
+        scope.parent,
+    )
+    .await
+    .unwrap();
+    let task = scope
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(scope.task)
+        .await
+        .unwrap()
+        .expect("Task stays in tasks");
+    assert_eq!(task.state, neha::record::TaskState::Paused);
+
+    scope
+        .space
+        .plane
+        .store
+        .processes()
+        .mark_background_process_exited(computer, "bg-paused".to_owned(), Some(0), 2_000)
+        .await
+        .unwrap();
+    let outcome = neha_bot::run::process_wake::enqueue(
+        &scope.space.deps().plane,
+        computer,
+        "bg-paused",
+        neha_bot::run::process_wake::WakeKind::Ended {
+            exit_code: Some(0),
+            signal: None,
+            stop_reason: None,
+            snapshot: Some("done\n"),
+            stage: neha_bot::run::process_wake::EndStage::Confirmed,
+        },
+    )
+    .await;
+    assert_eq!(
+        outcome,
+        neha_bot::run::process_wake::WakeOutcome::Refused,
+        "a paused Task's Thread must not be woken by a background process exit"
+    );
+    let process_runs = scope
+        .space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .values()
+        .filter(|run| {
+            run.chat == scope.group && run.origin == neha::record::RunOrigin::ProcessEvent
+        })
+        .count();
+    assert_eq!(
+        process_runs, 0,
+        "no ProcessEvent wake Run may be queued for a paused Task's Thread"
+    );
+}
+
+#[tokio::test]
 async fn bot_host_verifies_board_task_and_process_event_origin_messages() {
     use neha::record::RunOrigin;
     use neha_bot::ports::{BotHost as _, RunOriginCheck, RunOriginMessage};
@@ -2798,4 +2923,180 @@ async fn an_expired_unattended_wait_reclaims_the_blocked_task() {
             "{kind}: the reclaim commits with its expiry"
         );
     }
+}
+
+#[tokio::test]
+async fn stopping_a_task_binding_records_user_stop_and_pauses_the_task() {
+    let scope = ClaimSpace::open().await;
+    let account = crate::identity::Account {
+        id: scope.owner,
+        ..account(false)
+    };
+    let outcome = crate::commands::run_stop(
+        &scope.space.context().runs_env(),
+        &account,
+        Id::new(),
+        "stop-bound".to_owned(),
+        scope.parent,
+    )
+    .await
+    .unwrap();
+    let stopped = outcome
+        .events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::RunFinished && event.data["run"] == json!(scope.parent)
+        })
+        .expect("the stopped Run's end");
+    assert_eq!(stopped.data["status"], json!("cancelled"));
+    assert_eq!(
+        stopped.data["stop_cause"],
+        json!("user_stop"),
+        "the User's own Stop is recorded as the cause"
+    );
+    let task = scope
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(scope.task)
+        .await
+        .unwrap()
+        .expect("Task stays in tasks");
+    assert_eq!(task.state, neha::record::TaskState::Paused);
+    assert_eq!(task.active_run, None, "a paused Task holds no binding");
+}
+
+#[tokio::test]
+async fn a_user_reply_in_a_paused_tasks_thread_resumes_it() {
+    let mut scope = ClaimSpace::open().await;
+    let account = crate::identity::Account {
+        id: scope.owner,
+        ..account(false)
+    };
+    crate::commands::run_stop(
+        &scope.space.context().runs_env(),
+        &account,
+        Id::new(),
+        "stop-bound".to_owned(),
+        scope.parent,
+    )
+    .await
+    .unwrap();
+    let paused = scope
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(scope.task)
+        .await
+        .unwrap()
+        .expect("Task stays in tasks");
+    assert_eq!(paused.state, neha::record::TaskState::Paused);
+
+    scope
+        .record(
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(scope.owner),
+                json!({
+                    "message": Id::new(),
+                    "chat": scope.group,
+                    "text": "Continue",
+                    "reply_to": scope.root,
+                }),
+            )],
+            "user-reply",
+        )
+        .await;
+
+    let resumed = scope
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(scope.task)
+        .await
+        .unwrap()
+        .expect("Task stays in tasks");
+    assert_eq!(resumed.state, neha::record::TaskState::InProgress);
+    let last = resumed.state_history.as_ref().unwrap().last().unwrap();
+    assert_eq!(last.source, neha::record::TaskTransitionSource::User);
+    assert_eq!(last.from, Some(neha::record::TaskState::Paused));
+    assert_eq!(last.to, neha::record::TaskState::InProgress);
+}
+
+#[tokio::test]
+async fn stopping_a_finished_task_binding_pauses_without_rewriting_the_runs_end() {
+    let mut scope = ClaimSpace::open().await;
+    let (child, subagent) = (Id::new(), Id::new());
+    scope
+        .record(
+            vec![
+                scope.queued(
+                    child,
+                    "subagent",
+                    Some(scope.parent),
+                    Some((subagent, "Review")),
+                ),
+                scope.started(child, Some(subagent)),
+                scope.finished(scope.parent, RunStatus::Succeeded),
+            ],
+            "finished-with-child",
+        )
+        .await;
+    let task = scope
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(scope.task)
+        .await
+        .unwrap()
+        .expect("Task stays in tasks");
+    assert_eq!(
+        task.state,
+        neha::record::TaskState::Claimed,
+        "the live child keeps the claim"
+    );
+
+    let account = crate::identity::Account {
+        id: scope.owner,
+        ..account(false)
+    };
+    let outcome = crate::commands::run_stop(
+        &scope.space.context().runs_env(),
+        &account,
+        Id::new(),
+        "stop-finished-bound".to_owned(),
+        scope.parent,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !outcome.events.iter().any(|event| {
+            event.kind == EventKind::RunFinished && event.data["run"] == json!(scope.parent)
+        }),
+        "the finished Run's end is not rewritten"
+    );
+    let task = scope
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(scope.task)
+        .await
+        .unwrap()
+        .expect("Task stays in tasks");
+    assert_eq!(task.state, neha::record::TaskState::Paused);
+    let child_end = outcome
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(child))
+        .expect("the claim's child ends with the stop");
+    assert!(
+        child_end.data.get("stop_cause").is_none(),
+        "a cascade is not a User Stop: {}",
+        child_end.data
+    );
 }

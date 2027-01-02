@@ -29,7 +29,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use neha::id::Id;
-use neha::record::{RunOrigin, RunStatus, TaskState};
+use neha::record::{RunOrigin, RunStatus, RunStopCause, TaskState};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 
@@ -1653,6 +1653,7 @@ enum ModelTaskState {
     Claimed,
     InProgress,
     Blocked,
+    Paused,
     Completed,
     Failed,
     Ready,
@@ -1665,6 +1666,7 @@ impl ModelTaskState {
             Self::Claimed => TaskState::Claimed,
             Self::InProgress => TaskState::InProgress,
             Self::Blocked => TaskState::Blocked,
+            Self::Paused => TaskState::Paused,
             Self::Completed => TaskState::Completed,
             Self::Failed => TaskState::Failed,
             Self::Ready => TaskState::Ready,
@@ -1677,6 +1679,7 @@ impl ModelTaskState {
             TaskState::Claimed => Self::Claimed,
             TaskState::InProgress => Self::InProgress,
             TaskState::Blocked => Self::Blocked,
+            TaskState::Paused => Self::Paused,
             TaskState::Completed => Self::Completed,
             TaskState::Failed => Self::Failed,
             TaskState::Ready => Self::Ready,
@@ -1728,6 +1731,7 @@ struct BoardModelState {
     unbound_blocked: bool,
     expired_wait: bool,
     bound: Option<ModelRunStatus>,
+    bound_user_stop: bool,
     bound_human_wait: bool,
     children: [ChildSlot; 2],
     deliveries_used: u8,
@@ -1740,6 +1744,8 @@ enum BoardAction {
     BoundAsksHuman,
     BoundWaitAnswered,
     BoundFinishes(ModelRunStatus),
+    BoundUserStops,
+    PausedResumed,
     BoundRecordMissing,
     SpawnChild(u8),
     ChildAsksHuman(u8),
@@ -1769,6 +1775,7 @@ struct BoardCoverage {
     blocked_on_child: usize,
     rebound_to_delivery: usize,
     rebound_to_process_wake: usize,
+    paused: usize,
     budget_failures: usize,
     unresolved_holds: usize,
 }
@@ -1908,6 +1915,7 @@ impl BoardHarness {
             Snapshot {
                 chain,
                 bound: model.bound.map(ModelRunStatus::to_real),
+                bound_stop_cause: model.bound_user_stop.then_some(RunStopCause::UserStop),
                 waiting,
                 active_children,
                 undelivered,
@@ -2057,6 +2065,7 @@ impl BoardHarness {
                     state.unbound_blocked = target_model == ModelTaskState::Blocked;
                     state.bound_human_wait = false;
                     state.bound = None;
+                    state.bound_user_stop = false;
                     // Reactor settlement cascade uses REAL `TaskChain::ending_runs(&real_state)`.
                     let ended: HashSet<Id> = snapshot
                         .chain
@@ -2088,6 +2097,7 @@ impl BoardHarness {
                             }
                         }
                         ModelTaskState::Ready => coverage.reopened_ready += 1,
+                        ModelTaskState::Paused => coverage.paused += 1,
                         ModelTaskState::Canceled => coverage.canceled += 1,
                         ModelTaskState::Claimed | ModelTaskState::Completed => {
                             return Err(format!("Settle emitted state {target_model:?}"));
@@ -2110,6 +2120,7 @@ impl BoardModelState {
             unbound_blocked: false,
             expired_wait: false,
             bound: Some(ModelRunStatus::Queued),
+            bound_user_stop: false,
             bound_human_wait: false,
             children: [ChildSlot::Absent, ChildSlot::Absent],
             deliveries_used: 0,
@@ -2183,6 +2194,27 @@ impl BoardModelState {
     ) -> Result<Vec<(BoardAction, Self)>, String> {
         let mut nexts = Vec::new();
         if !self.bound_active() {
+            if self.task == ModelTaskState::Paused {
+                // A paused Task waits for the User: the model's resume edge is
+                // an explicit state change back to Ready, or a cancel.
+                let mut s = *self;
+                s.task = ModelTaskState::Ready;
+                s.unbound_blocked = false;
+                s.expired_wait = false;
+                s.bound_user_stop = false;
+                s.check_invariants()?;
+                coverage.reopened_ready += 1;
+                nexts.push((BoardAction::PausedResumed, s));
+
+                let mut s = *self;
+                s.task = ModelTaskState::Canceled;
+                s.unbound_blocked = false;
+                s.bound_user_stop = false;
+                s.check_invariants()?;
+                coverage.canceled += 1;
+                nexts.push((BoardAction::ExplicitTaskCancel, s));
+                return Ok(nexts);
+            }
             // Unbound states (in_progress or an unbound blocked Task) can be
             // explicitly completed, blocked again, or canceled, but never
             // settle through continuation.
@@ -2260,6 +2292,20 @@ impl BoardModelState {
                 let s = harness.apply_reactor(s, false, false, false, coverage)?;
                 nexts.push((BoardAction::BoundFinishes(terminal), s));
             }
+        }
+        if matches!(
+            self.bound,
+            Some(ModelRunStatus::Queued | ModelRunStatus::Running | ModelRunStatus::Waiting)
+        ) {
+            // The User stops the binding Run: the Task pauses instead of
+            // returning to the Board, even with other claim work because the
+            // settlement cascade ends it in the same batch.
+            let mut s = *self;
+            s.bound = Some(ModelRunStatus::Cancelled);
+            s.bound_user_stop = true;
+            s.bound_human_wait = false;
+            let s = harness.apply_reactor(s, false, false, false, coverage)?;
+            nexts.push((BoardAction::BoundUserStops, s));
         }
 
         // 2. Projection loses the binding Run record (`bound = None`)
@@ -2507,8 +2553,8 @@ fn board_claim_chain_settlement_exhaustive_bfs() {
     // Non-vacuity guards: prove every settlement branch was exercised.
     println!(
         "board_bfs: visited={} completed={} in_progress={} unbound_blocked={} expired_blocks={} \
-         failed={} ready={} canceled={} blocked_on_child={} deliveries={} budget_failures={} \
-         unresolved_holds={}",
+         failed={} ready={} paused={} canceled={} blocked_on_child={} deliveries={} \
+         budget_failures={} unresolved_holds={}",
         visited.len(),
         coverage.completed,
         coverage.in_progress,
@@ -2516,6 +2562,7 @@ fn board_claim_chain_settlement_exhaustive_bfs() {
         coverage.expired_blocks,
         coverage.failed,
         coverage.reopened_ready,
+        coverage.paused,
         coverage.canceled,
         coverage.blocked_on_child,
         coverage.rebound_to_delivery,
@@ -2534,6 +2581,10 @@ fn board_claim_chain_settlement_exhaustive_bfs() {
     assert!(
         coverage.in_progress > 0,
         "model must reach InProgress when a Run ends without completion"
+    );
+    assert!(
+        coverage.paused > 0,
+        "model must reach Paused when a User stops a binding Run"
     );
     assert!(
         coverage.unbound_blocked > 0,

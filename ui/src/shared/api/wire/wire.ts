@@ -1152,6 +1152,10 @@ export interface RunActivity {
   // Whether this Run was triggered by a Group root Message rather than a
   // Thread reply. Client-only.
   rootRun?: boolean;
+  // The User this Run acts for, when the record named one. Client-only: the
+  // Run details reader belongs to the Acting User even when no Message in the
+  // Thread references the Run (for example a Board Task claim).
+  acting?: string | null;
   // The Space's whole-Run token total. The client only displays this value;
   // step and reply counters never contribute to it in the browser.
   usage: Usage | null;

@@ -1546,7 +1546,7 @@ describe("ChatView", () => {
     expect(openedRun).toBe("r1");
   });
 
-  it("keeps a Group's Stop in its live strip and never in the header", () => {
+  it("keeps the Group main stream quiet without Stop in the header or live strip", () => {
     const screen = view({
       group: testGroup(),
       bots: [bot],
@@ -1555,13 +1555,11 @@ describe("ChatView", () => {
       canStop: true,
     });
     expect(screen.container.querySelector(".chat__head .chat__stop")).toBeNull();
-    const stop = element<HTMLButtonElement>(screen.container, ".chat__job-stop");
-    expect(stop.closest(".chat__live")).toBeTruthy();
-    expect(stop.getAttribute("aria-label")).toBe("Stop work in this chat");
-    expect(screen.container.querySelectorAll(".chat__stop")).toHaveLength(1);
+    expect(screen.container.querySelector(".chat__live")).toBeNull();
+    expect(screen.container.querySelectorAll(".chat__stop")).toHaveLength(0);
   });
 
-  it("keeps one Group Stop in the live strip while activity snapshots are present", () => {
+  it("keeps a Group quiet while activity snapshots are present", () => {
     const activity: RunActivity = {
       run: "r1",
       bot: "b1",
@@ -1581,11 +1579,9 @@ describe("ChatView", () => {
       activities: [activity],
     });
     expect(screen.container.querySelector(".chat__head .chat__stop")).toBeNull();
-    const stops = screen.container.querySelectorAll<HTMLButtonElement>(".chat__stop");
-    expect(stops).toHaveLength(1);
-    expect(stops[0]?.closest(".chat__live")).toBeTruthy();
-    expect(stops[0]?.getAttribute("aria-label")).toBe("Stop work in this chat");
-    expect(stops[0]?.disabled).toBe(false);
+    expect(screen.container.querySelector(".chat__live")).toBeNull();
+    expect(screen.container.querySelectorAll(".chat__stop")).toHaveLength(0);
+    expect(screen.container.querySelector('[data-run="r1"]')).toBeNull();
   });
 
   it("leaves Question and credential waits to their own Cards without a duplicate jobline", () => {

@@ -1442,6 +1442,7 @@ const core = {
   "task.state.canceled": "Canceled",
   "task.state.claimed": "In progress",
   "task.state.in_progress": "In progress",
+  "task.state.paused": "Paused",
   "task.state.completed": "Completed",
   "task.state.draft": "Draft",
   "task.state.failed": "Failed",

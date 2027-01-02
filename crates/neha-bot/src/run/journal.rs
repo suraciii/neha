@@ -141,6 +141,7 @@ pub fn finish_run_with_code(
         usage: Some(usage),
         error,
         error_code: error_code.map(|code| code.as_str().to_owned()),
+        stop_cause: None,
         tainted,
         // Every Run this version ends records its external level explicitly.
         // A caller with no better answer passes `None`, which is stored as
@@ -153,6 +154,42 @@ pub fn finish_run_with_code(
         Author::Bot(bot),
         serde_json::to_value(data).expect("RunFinished serializes"),
     )
+    .acting(acting)
+}
+
+/// Builds the terminal event for a Run stopped before it answered or failed.
+///
+/// Only the User's own Stop passes [`neha::record::RunStopCause::UserStop`]; a queue yield,
+/// claim cascade, or deletion passes `None` and is not a User Stop.
+#[allow(clippy::too_many_arguments)]
+pub fn finish_stopped_run(
+    bot: Id,
+    acting: Id,
+    run: Id,
+    usage: neha::usage::Usage,
+    tainted: Option<bool>,
+    external_taint: Option<bool>,
+    subagents_pending: bool,
+    stop_cause: Option<neha::record::RunStopCause>,
+) -> EventDraft {
+    let data = RunFinished {
+        run,
+        status: neha_record::state::RunStatus::Cancelled,
+        reply: None,
+        usage: Some(usage),
+        error: None,
+        error_code: None,
+        stop_cause,
+        tainted,
+        external_taint: Some(external_taint.unwrap_or(true)),
+        subagents_pending,
+    };
+    EventDraft::new(
+        EventKind::RunFinished,
+        Author::Bot(bot),
+        serde_json::to_value(data).expect("RunFinished serializes"),
+    )
+    .at_version(if stop_cause.is_some() { 2 } else { 1 })
     .acting(acting)
 }
 

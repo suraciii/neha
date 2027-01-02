@@ -24,6 +24,69 @@ fn empty_history_snapshot() -> neha_record_sql::store::read::HistorySnapshot {
     )
 }
 
+struct CaptureCompactionModel {
+    requests: std::sync::Mutex<Vec<Vec<neha_loop::Message>>>,
+}
+
+impl neha_bot::ports::BotModelPort for CaptureCompactionModel {
+    fn complete<'a>(
+        &'a self,
+        _call: &'a neha_bot::ports::PrivateModelCall<'a>,
+        request: neha_loop::ModelRequest,
+    ) -> futures_util::future::BoxFuture<'a, Result<neha_loop::ModelReply, neha_loop::ModelFailure>>
+    {
+        self.requests.lock().unwrap().push(request.messages);
+        Box::pin(async {
+            Ok(neha_loop::ModelReply {
+                content: Some("Compact summary.".to_owned()),
+                reasoning: None,
+                tool_calls: Vec::new(),
+                usage: neha::usage::Usage::default(),
+                continuation: None,
+                web_activities: Vec::new(),
+            })
+        })
+    }
+
+    fn resolve_review<'a>(
+        &'a self,
+        _acting: Id,
+    ) -> futures_util::future::BoxFuture<'a, neha_bot::run::auto_review::ReviewResolution> {
+        Box::pin(async { unreachable!("compaction resolves no review") })
+    }
+
+    fn review_chat<'a>(
+        &'a self,
+        _target: &'a neha_bot::run::auto_review::ReviewTarget,
+        _run: Id,
+        _system: &'a str,
+        _user: &'a str,
+        _max_output: u32,
+        _draining: &'a (dyn Fn() -> Result<(), String> + Send + Sync),
+        _meter: Option<&'a dyn neha_record::billing::UsageMeter>,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<String, neha_bot::run::auto_review::ReviewFailureKind>,
+    > {
+        Box::pin(async { unreachable!("compaction runs no review") })
+    }
+
+    fn resolve_run_model<'a>(
+        &'a self,
+        _store: Option<&'a dyn neha_record::store::RecordBackend>,
+        _state: neha_record::state::StateRef<'a>,
+        _bot: &'a neha_record::state::BotView,
+        _chat: Id,
+        _acting: Id,
+        _default_thinking: Option<neha::surface::ThinkingLevel>,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<neha_bot::ports::ResolvedRunModel, neha_bot::error::BotError>,
+    > {
+        Box::pin(async { unreachable!("compaction resolves no run model") })
+    }
+}
+
 #[test]
 fn silent_recovery_uses_the_runs_recorded_permission() {
     let mut run = run_view(None);
@@ -13179,6 +13242,28 @@ async fn stopping_a_private_run_ends_its_live_descendants_atomically() {
             "every live descendant ends once as cancelled: {ended}"
         );
     }
+    let target_end = outcome
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(run))
+        .expect("the stopped Run's end");
+    assert_eq!(
+        target_end.data["stop_cause"],
+        json!("user_stop"),
+        "the Run the User stopped carries the cause"
+    );
+    for ended in [child_running, child_queued, grandchild, child_waiting] {
+        let end = outcome
+            .events
+            .iter()
+            .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(ended))
+            .expect("the descendant's end");
+        assert!(
+            end.data.get("stop_cause").is_none(),
+            "a cascaded descendant is not a User Stop: {}",
+            end.data
+        );
+    }
     assert!(
         finished
             .iter()
@@ -13364,6 +13449,24 @@ async fn stopping_a_group_run_ends_its_live_subagents() {
         );
     }
     assert_eq!(ended.len(), 3, "no other Run ends: {ended:?}");
+    let target_end = outcome
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(parent))
+        .expect("the stopped Run's end");
+    assert_eq!(target_end.data["stop_cause"], json!("user_stop"));
+    for child in [child_running, child_queued] {
+        let end = outcome
+            .events
+            .iter()
+            .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(child))
+            .expect("the child's end");
+        assert!(
+            end.data.get("stop_cause").is_none(),
+            "a cascaded child is not a User Stop: {}",
+            end.data
+        );
+    }
 }
 
 #[tokio::test]
@@ -13803,6 +13906,16 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
         neha_bot::run::apply_interrupted_context(&mut history, &cursors, window, &interrupted);
         let task = neha_bot::run::load_task_context(store.backend(), &snapshot).await;
         neha_bot::run::append_task_context(&mut history, task.as_deref());
+        let traces = neha_bot::run::load_prior_tool_traces(store.backend(), &snapshot).await;
+        if !traces.is_empty() {
+            neha_bot::run::insert_prior_tool_traces(
+                &mut history,
+                &cursors,
+                window.is_some_and(|window| window.has_summary),
+                &snapshot,
+                &traces,
+            );
+        }
         history
     };
 
@@ -13837,7 +13950,6 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
         &HashMap::new(),
         None,
         &[],
-        false,
     )
     .await
     .expect("prepare_resume succeeds");
@@ -13881,7 +13993,6 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
         &HashMap::new(),
         Some(r2),
         &[],
-        false,
     )
     .await
     .expect("prepare_resume with yielded_run succeeds");
@@ -13896,73 +14007,7 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
 }
 
 #[tokio::test]
-async fn pre_run_compact_history_annotates_stopped_messages_in_summary_span() {
-    use neha_bot::ports::{BotModelPort, PrivateModelCall, ResolvedRunModel};
-    use neha_bot::run::auto_review::{ReviewResolution, ReviewTarget};
-
-    struct CaptureCompactionModel {
-        requests: std::sync::Mutex<Vec<Vec<neha_loop::Message>>>,
-    }
-
-    impl BotModelPort for CaptureCompactionModel {
-        fn complete<'a>(
-            &'a self,
-            _call: &'a PrivateModelCall<'a>,
-            request: neha_loop::ModelRequest,
-        ) -> futures_util::future::BoxFuture<
-            'a,
-            Result<neha_loop::ModelReply, neha_loop::ModelFailure>,
-        > {
-            self.requests.lock().unwrap().push(request.messages);
-            Box::pin(async {
-                Ok(neha_loop::ModelReply {
-                    content: Some("Compact summary.".to_owned()),
-                    reasoning: None,
-                    tool_calls: Vec::new(),
-                    usage: neha::usage::Usage::default(),
-                    continuation: None,
-                    web_activities: Vec::new(),
-                })
-            })
-        }
-
-        fn resolve_review<'a>(
-            &'a self,
-            _acting: Id,
-        ) -> futures_util::future::BoxFuture<'a, ReviewResolution> {
-            Box::pin(async { unreachable!("compaction resolves no review") })
-        }
-
-        fn review_chat<'a>(
-            &'a self,
-            _target: &'a ReviewTarget,
-            _run: Id,
-            _system: &'a str,
-            _user: &'a str,
-            _max_output: u32,
-            _draining: &'a (dyn Fn() -> Result<(), String> + Send + Sync),
-            _meter: Option<&'a dyn neha_record::billing::UsageMeter>,
-        ) -> futures_util::future::BoxFuture<
-            'a,
-            Result<String, neha_bot::run::auto_review::ReviewFailureKind>,
-        > {
-            Box::pin(async { unreachable!("compaction runs no review") })
-        }
-
-        fn resolve_run_model<'a>(
-            &'a self,
-            _store: Option<&'a dyn neha_record::store::RecordBackend>,
-            _state: neha_record::state::StateRef<'a>,
-            _bot: &'a neha_record::state::BotView,
-            _chat: Id,
-            _acting: Id,
-            _default_thinking: Option<neha::surface::ThinkingLevel>,
-        ) -> futures_util::future::BoxFuture<'a, Result<ResolvedRunModel, neha_bot::error::BotError>>
-        {
-            Box::pin(async { unreachable!("compaction resolves no run model") })
-        }
-    }
-
+async fn pre_run_compaction_carries_stopped_annotations_and_prior_traces() {
     let (space, owner, bot, chat, initial_run) = vault_recorder_space().await;
     space
         .record(
@@ -13988,7 +14033,9 @@ async fn pre_run_compact_history_annotates_stopped_messages_in_summary_span() {
 
     // Stopped Run R1 with anchor M1 + steer M1_steer, then a large finished
     // exchange, then current Run R3 so pre-run compaction summarizes M1 and M1_steer.
-    let (m1, m1_steer, r1, m2, m2_reply, r2, m3, r3) = (
+    let (m1, m1_steer, r1, m2, m2_reply, r2, action, action_unknown, m3, r3) = (
+        Id::new(),
+        Id::new(),
         Id::new(),
         Id::new(),
         Id::new(),
@@ -13998,7 +14045,10 @@ async fn pre_run_compact_history_annotates_stopped_messages_in_summary_span() {
         Id::new(),
         Id::new(),
     );
-    let filler = "padding context words ".repeat(140);
+    // The older span stays just below the pressure threshold; the retained
+    // newest turn is large enough to make the cut land on it.
+    let filler = "padding context words ".repeat(93);
+    let tail_filler = "padding context words ".repeat(181);
     space
         .record(
             Id::new(),
@@ -14055,6 +14105,57 @@ async fn pre_run_compact_history_annotates_stopped_messages_in_summary_span() {
                 )
                 .acting(owner),
                 EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": r2,
+                        "step": 1,
+                        "action": action,
+                        "tool": "read_file",
+                        "arguments": {"path": "/ws/report.md"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": r2,
+                        "step": 1,
+                        "action": action,
+                        "tool": "read_file",
+                        "status": "succeeded",
+                        "output": "action-output-xyz",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": r2,
+                        "step": 1,
+                        "action": action_unknown,
+                        "tool": "shell",
+                        "arguments": {"command": "echo uncertain"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": r2,
+                        "step": 1,
+                        "action": action_unknown,
+                        "tool": "shell",
+                        "status": "unknown",
+                        "output": "unknown-output",
+                        "error": "never returned",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
                     EventKind::MessageAdded,
                     Author::Bot(bot),
                     json!({"message": m2_reply, "chat": chat, "run": r2, "text": format!("second answer {filler}")}),
@@ -14069,7 +14170,7 @@ async fn pre_run_compact_history_annotates_stopped_messages_in_summary_span() {
                 EventDraft::new(
                     EventKind::MessageAdded,
                     Author::User(owner),
-                    json!({"message": m3, "chat": chat, "text": "fresh question"}),
+                    json!({"message": m3, "chat": chat, "text": format!("fresh question {tail_filler}")}),
                 ),
                 EventDraft::new(
                     EventKind::RunQueued,
@@ -14100,9 +14201,11 @@ async fn pre_run_compact_history_annotates_stopped_messages_in_summary_span() {
     };
     pending.run = r3;
     pending.message = m3;
-    // Small context window forces pre-run compaction while retaining the newest turn.
-    pending.model.context_limit = 3_000;
-    pending.model.max_output = 500;
+    // A 6,000-token window prunes at 4,800 and retains the newest turn: the
+    // history alone stays below the threshold and the prior traces push it
+    // over.
+    pending.model.context_limit = 6_000;
+    pending.model.max_output = 100;
 
     let (snapshot, mut history) = {
         let (snapshot, guard) = neha_bot::run::load_history_snapshot(store, state, r3)
@@ -14121,6 +14224,11 @@ async fn pre_run_compact_history_annotates_stopped_messages_in_summary_span() {
     let interrupted =
         neha_bot::run::load_interrupted_context(store.backend(), &snapshot, None).await;
     neha_bot::run::apply_interrupted_context(&mut history, &cursors, window, &interrupted);
+    let traces = neha_bot::run::load_prior_tool_traces(store.backend(), &snapshot).await;
+    assert!(
+        traces.iter().any(|trace| trace.run.id == r2),
+        "the prior action trace is loaded"
+    );
 
     let compactor = neha_bot::run::Compactor::new(
         &capture,
@@ -14136,6 +14244,28 @@ async fn pre_run_compact_history_annotates_stopped_messages_in_summary_span() {
         interactive_widgets: false,
     };
 
+    // Without the prior traces the history stays below the pressure threshold,
+    // so this Run does not compact at all.
+    let _ = neha_bot::run::compact_history(
+        store,
+        state,
+        &recorder.log,
+        &compactor,
+        &pending,
+        &offered,
+        history.clone(),
+        cursors.clone(),
+        window,
+        &snapshot,
+        &interrupted.stopped_message_seqs,
+        &[],
+    )
+    .await;
+    assert!(
+        capture.requests.lock().unwrap().is_empty(),
+        "the threshold counts the prior traces: history alone stays below it"
+    );
+
     let _ = neha_bot::run::compact_history(
         store,
         state,
@@ -14148,6 +14278,7 @@ async fn pre_run_compact_history_annotates_stopped_messages_in_summary_span() {
         window,
         &snapshot,
         &interrupted.stopped_message_seqs,
+        &traces,
     )
     .await;
 
@@ -14158,6 +14289,31 @@ async fn pre_run_compact_history_annotates_stopped_messages_in_summary_span() {
         requests.len()
     );
     let summarize_messages = requests.last().unwrap();
+    assert!(
+        summarize_messages.iter().any(|m| {
+            m.tool_calls
+                .iter()
+                .any(|call| call.id == action.to_string() && call.name == "read_file")
+        }),
+        "compactor.summarize plan.span includes the prior tool call: {summarize_messages:?}"
+    );
+    assert!(
+        summarize_messages.iter().any(|m| {
+            m.content
+                .as_deref()
+                .is_some_and(|content| content.contains("action-output-xyz"))
+        }),
+        "compactor.summarize plan.span includes the prior tool result: {summarize_messages:?}"
+    );
+    assert!(
+        summarize_messages.iter().any(|m| {
+            m.content.as_deref().is_some_and(|content| {
+                content.contains("unknown-output")
+                    && content.contains(neha_bot::run::PRIOR_UNKNOWN_ACTION_NOTE)
+            })
+        }),
+        "compactor.summarize plan.span keeps an unknown action's result and warning: {summarize_messages:?}"
+    );
     assert!(
         summarize_messages.iter().any(|m| {
             m.content.as_deref().is_some_and(|c| {
@@ -14175,6 +14331,287 @@ async fn pre_run_compact_history_annotates_stopped_messages_in_summary_span() {
             })
         }),
         "compactor.summarize plan.span must annotate stopped steer message: {summarize_messages:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_retained_trace_is_not_summarized_when_an_old_trigger_is_in_the_span() {
+    let (space, owner, bot, chat, initial_run) = vault_recorder_space().await;
+    space
+        .record(
+            Id::new(),
+            "compact-anchor-close-initial",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": initial_run,
+                        "status": "succeeded",
+                        "reply": null,
+                        "usage": null,
+                        "error": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let (m1, r1, action, m2, r2, m2_reply, r_proc) = (
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+    );
+    let filler = "retained context words ".repeat(200);
+    space
+        .record(
+            Id::new(),
+            "compact-anchor-corpus",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": m1, "chat": chat, "text": format!("old task anchor {filler}")}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r1, "chat": chat, "bot": bot, "command": Id::new(), "message": m1}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r1, "chat": chat, "bot": bot, "command": Id::new(), "message": m1}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": r1,
+                        "step": 1,
+                        "action": action,
+                        "tool": "read_file",
+                        "arguments": {"path": "/ws/late.txt"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": r1,
+                        "step": 1,
+                        "action": action,
+                        "tool": "read_file",
+                        "status": "succeeded",
+                        "output": "retained-trace-output",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": r1, "status": "cancelled", "reply": null, "usage": null, "error": null}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": m2, "chat": chat, "text": format!("retained question {filler}")}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r2, "chat": chat, "bot": bot, "command": Id::new(), "message": m2}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r2, "chat": chat, "bot": bot, "command": Id::new(), "message": m2}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({"message": m2_reply, "chat": chat, "run": r2, "text": "small answer"}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": r2, "status": "succeeded", "reply": m2_reply, "usage": null, "error": null}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r_proc, "chat": chat, "bot": bot, "command": Id::new(), "message": m1, "origin": "process_event"}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_proc, "chat": chat, "bot": bot, "command": Id::new(), "message": m1}),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let store = space.plane.store.as_ref();
+    let state = &space.plane.state;
+    let capture = CaptureCompactionModel {
+        requests: std::sync::Mutex::new(Vec::new()),
+    };
+    let recorder = vault_recorder(&space, &capture, (owner, bot, chat, r_proc), Vec::new());
+    let mut pending = {
+        let guard = state.read().unwrap();
+        pending(&guard, bot, chat, owner)
+    };
+    pending.run = r_proc;
+    pending.message = m1;
+    pending.origin = RunOrigin::ProcessEvent;
+    pending.origin_attended = false;
+    pending.model.context_limit = 3_000;
+    pending.model.max_output = 500;
+
+    let (snapshot, mut history) = {
+        let (snapshot, guard) = neha_bot::run::load_history_snapshot(store, state, r_proc)
+            .await
+            .unwrap();
+        let history = neha_bot::run::history_messages_from_snapshot(
+            &snapshot,
+            &guard,
+            Some(m1),
+            &HashMap::new(),
+        );
+        (snapshot, history)
+    };
+    let cursors = neha_bot::run::history_cursors_from_snapshot(&snapshot, Some(m1));
+    let window = neha_bot::run::history_memory_window(&snapshot, Some(m1));
+    let interrupted =
+        neha_bot::run::load_interrupted_context(store.backend(), &snapshot, None).await;
+    neha_bot::run::apply_interrupted_context(&mut history, &cursors, window, &interrupted);
+    let traces = neha_bot::run::load_prior_tool_traces(store.backend(), &snapshot).await;
+    assert!(
+        traces.iter().any(|trace| trace.run.id == r1),
+        "the cancelled prior Run's trace is loaded"
+    );
+
+    let compactor = neha_bot::run::Compactor::new(
+        &capture,
+        &pending,
+        neha_bot::run::provider_protocol(&pending.provider).unwrap(),
+    );
+    let offered = neha_bot::run::OfferedTools {
+        tools: Vec::new(),
+        skills: String::new(),
+        mcp: McpCatalog::default(),
+        unavailable_mcps: Vec::new(),
+        screens: neha_bot::run::ScreenOffer::NONE,
+        interactive_widgets: false,
+    };
+
+    let (mut history, history_cursors, memory_window) = neha_bot::run::compact_history(
+        store,
+        state,
+        &recorder.log,
+        &compactor,
+        &pending,
+        &offered,
+        history,
+        cursors,
+        window,
+        &snapshot,
+        &interrupted.stopped_message_seqs,
+        &traces,
+    )
+    .await;
+
+    {
+        let requests = capture.requests.lock().unwrap();
+        let summary = requests
+            .iter()
+            .find(|messages| {
+                messages.iter().any(|message| {
+                    message
+                        .content
+                        .as_deref()
+                        .is_some_and(|content| content.contains("Output only the summary"))
+                })
+            })
+            .expect("pre-run compaction summarizes");
+        assert!(
+            !summary.iter().any(|message| {
+                message
+                    .tool_calls
+                    .iter()
+                    .any(|call| call.id == action.to_string())
+            }) && !summary.iter().any(|message| {
+                message
+                    .content
+                    .as_deref()
+                    .is_some_and(|content| content.contains("retained-trace-output"))
+            }),
+            "a trace anchored after the cut stays out of the summary: {summary:?}"
+        );
+    }
+    assert!(
+        memory_window.is_some_and(|window| window.has_summary),
+        "the compaction recorded a summary"
+    );
+
+    let snapshot_after = {
+        let (snapshot, guard) = neha_bot::run::load_history_snapshot(store, state, r_proc)
+            .await
+            .unwrap();
+        drop(guard);
+        snapshot
+    };
+    let traces_after =
+        neha_bot::run::load_prior_tool_traces(store.backend(), &snapshot_after).await;
+    assert!(
+        traces_after.iter().any(|trace| trace.run.id == r1),
+        "the retained Run is replayed after compaction"
+    );
+    neha_bot::run::insert_prior_tool_traces(
+        &mut history,
+        &history_cursors,
+        memory_window.is_some_and(|window| window.has_summary),
+        &snapshot_after,
+        &traces_after,
+    );
+    assert_eq!(
+        history
+            .iter()
+            .filter(|message| message
+                .tool_calls
+                .iter()
+                .any(|call| call.id == action.to_string()))
+            .count(),
+        1,
+        "the retained trace is replayed once: {history:?}"
+    );
+    assert_eq!(
+        history
+            .iter()
+            .filter(|message| message
+                .content
+                .as_deref()
+                .is_some_and(|content| content.contains("retained-trace-output")))
+            .count(),
+        1,
+        "the retained trace result is replayed once: {history:?}"
     );
 }
 
@@ -15840,6 +16277,127 @@ async fn resolve_subagent_automation_derived_handles_evicted_parents_two_hop_wat
 }
 
 #[tokio::test]
+async fn post_run_tool_traces_include_the_finished_run() {
+    let (space, owner, bot, chat, initial_run) = vault_recorder_space().await;
+    space
+        .record(
+            Id::new(),
+            "post-run-trace-close-initial",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": initial_run, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let (message, reply, run, action) = (Id::new(), Id::new(), Id::new(), Id::new());
+    let events = space
+        .record_events(
+            Id::new(),
+            "post-run-trace-corpus",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": message, "chat": chat, "text": "read the file"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": message}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": message}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "action": action,
+                        "tool": "read_file",
+                        "arguments": {"path": "/ws/post-run.txt"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "action": action,
+                        "tool": "read_file",
+                        "status": "succeeded",
+                        "output": "post-run-output",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({"message": reply, "chat": chat, "run": run, "text": "done"}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": run, "status": "succeeded", "reply": reply, "usage": null, "error": null}),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let completion_seq = events
+        .iter()
+        .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(run))
+        .expect("the finished Run event")
+        .seq;
+
+    let store = space.plane.store.as_ref();
+    let snapshot = store
+        .reader()
+        .history_snapshot(
+            neha_record::store::read::HistoryRequest::for_post_run_compaction(
+                run,
+                chat,
+                None,
+                false,
+                bot,
+                owner,
+                completion_seq,
+            ),
+        )
+        .await
+        .expect("the post-run snapshot loads");
+    assert!(
+        neha_bot::run::load_prior_tool_traces(store.backend(), &snapshot)
+            .await
+            .is_empty(),
+        "the prompt loader still excludes the Run itself"
+    );
+    let traces = neha_bot::run::load_post_run_tool_traces(store.backend(), &snapshot).await;
+    assert_eq!(
+        traces.len(),
+        1,
+        "the post-run loader includes the finished Run"
+    );
+    assert_eq!(traces[0].run.id, run);
+    assert_eq!(traces[0].run.actions[0].output, "post-run-output");
+}
+
+#[tokio::test]
 async fn prior_tool_traces_follow_the_bot_conversation_not_the_acting_user_or_thread() {
     let (space, alice, bot, _chat, initial_run) = vault_recorder_space().await;
     let bob = Id::new();
@@ -16251,7 +16809,7 @@ async fn prior_tool_traces_follow_the_bot_conversation_not_the_acting_user_or_th
         neha::record::ActionStatus::Failed
     );
     assert_eq!(trace.run.actions[1].error.as_deref(), Some("boom"));
-    // The real recovery path attaches the trace only when the Wip flag is on.
+    // The real recovery path attaches the prior trace.
     let current = state
         .read()
         .expect("state read")
@@ -16260,18 +16818,17 @@ async fn prior_tool_traces_follow_the_bot_conversation_not_the_acting_user_or_th
         .cloned()
         .expect("the current run");
     let pictures = HashMap::new();
-    let with_flag = crate::commands::runs::recovery::prepare_recovery(
+    let recovered = crate::commands::runs::recovery::prepare_recovery(
         store,
         state,
         &current,
         &McpCatalog::default(),
         &pictures,
         &[],
-        true,
     )
     .await
     .expect("the recovery plan");
-    let RecoveryPlan::Continue(plan) = with_flag else {
+    let RecoveryPlan::Continue(plan) = recovered else {
         panic!("the active run continues");
     };
     assert!(
@@ -16296,27 +16853,6 @@ async fn prior_tool_traces_follow_the_bot_conversation_not_the_acting_user_or_th
             .as_deref()
             .is_some_and(|content| content.contains("bob asks")),
         "the current User turn still ends the history"
-    );
-
-    let without_flag = crate::commands::runs::recovery::prepare_recovery(
-        store,
-        state,
-        &current,
-        &McpCatalog::default(),
-        &pictures,
-        &[],
-        false,
-    )
-    .await
-    .expect("the recovery plan without the flag");
-    let RecoveryPlan::Continue(plan) = without_flag else {
-        panic!("the active run continues");
-    };
-    assert!(
-        plan.history
-            .iter()
-            .all(|message| message.tool_calls.is_empty()),
-        "the Wip flag gates prior tool traces"
     );
 }
 
@@ -16605,7 +17141,6 @@ async fn prior_tool_traces_skip_runs_covered_by_a_compaction_summary() {
         &McpCatalog::default(),
         &HashMap::new(),
         &[],
-        true,
     )
     .await
     .expect("the recovery plan");

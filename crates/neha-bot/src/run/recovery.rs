@@ -2321,34 +2321,10 @@ pub async fn prepare_recovery_snapshot(
     .await
 }
 
-/// Builds a recovery plan with the optional cross-Run Bot Conversation trace
-/// decision.
-pub async fn prepare_recovery_snapshot_with_trace(
-    store: &ProjectedStore,
-    state: neha_record::state::StateRef<'_>,
-    run: &neha_record::state::RunView,
-    mcp: &McpCatalog,
-    pictures: &HashMap<String, Picture>,
-    allowed_origins: &[String],
-    conversation_continuity: bool,
-) -> Result<RecoveryPlan, String> {
-    prepare_recovery_snapshot_with_memory_cutoff_and_trace(
-        store,
-        state,
-        run,
-        mcp,
-        pictures,
-        None,
-        None,
-        allowed_origins,
-        conversation_continuity,
-    )
-    .await
-}
-
-/// Builds a recovery plan while optionally re-attaching window-delta memories
-/// (`entry.seq > memory_cutoff_seq`) onto the Chat-history prefix so a steered
-/// continuation keeps parity with its already-frozen system prompt.
+/// Builds a recovery plan, re-attaching window-delta memories
+/// (`entry.seq > memory_cutoff_seq`) onto the Chat-history prefix and the prior
+/// Bot Conversation tool trace so a recovery or steered continuation keeps
+/// parity with its already-frozen system prompt.
 #[allow(clippy::too_many_arguments)]
 pub async fn prepare_recovery_snapshot_with_memory_cutoff(
     store: &ProjectedStore,
@@ -2359,34 +2335,6 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
     memory_cutoff_seq: Option<neha::seq::Seq>,
     yielded_run: Option<Id>,
     allowed_origins: &[String],
-) -> Result<RecoveryPlan, String> {
-    prepare_recovery_snapshot_with_memory_cutoff_and_trace(
-        store,
-        state,
-        run,
-        mcp,
-        pictures,
-        memory_cutoff_seq,
-        yielded_run,
-        allowed_origins,
-        false,
-    )
-    .await
-}
-
-/// Builds a recovery plan, optionally re-attaching window-delta memories and
-/// the prior Bot Conversation tool trace.
-#[allow(clippy::too_many_arguments)]
-pub async fn prepare_recovery_snapshot_with_memory_cutoff_and_trace(
-    store: &ProjectedStore,
-    state: neha_record::state::StateRef<'_>,
-    run: &neha_record::state::RunView,
-    mcp: &McpCatalog,
-    pictures: &HashMap<String, Picture>,
-    memory_cutoff_seq: Option<neha::seq::Seq>,
-    yielded_run: Option<Id>,
-    allowed_origins: &[String],
-    conversation_continuity: bool,
 ) -> Result<RecoveryPlan, String> {
     let prerequisite_evidence =
         super::prompt::load_prerequisite_evidence(store.backend(), state, run.id).await;
@@ -2475,18 +2423,14 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff_and_trace(
                 background_processes.as_deref(),
             );
         }
-        // The Run's first request already carried these traces when the flag
-        // was on, so a recovery or steered continuation rebuilds the same
-        // base history before replaying the completed steps.
-        let prior_tool_traces = if conversation_continuity {
-            Box::pin(super::prompt::load_prior_tool_traces(
-                store.backend(),
-                &snapshot,
-            ))
-            .await
-        } else {
-            Vec::new()
-        };
+        // The Run's first request already carried these traces, so a recovery
+        // or steered continuation rebuilds the same base history before
+        // replaying the completed steps.
+        let prior_tool_traces = Box::pin(super::prompt::load_prior_tool_traces(
+            store.backend(),
+            &snapshot,
+        ))
+        .await;
         let interrupted_context = Box::pin(super::prompt::load_interrupted_context(
             store.backend(),
             &snapshot,

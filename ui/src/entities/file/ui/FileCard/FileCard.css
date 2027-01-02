@@ -20,7 +20,7 @@
   /* The card is itself a download link in a browser, so its own elevation
      would otherwise replace the shared keyboard ring. */
   @media (forced-colors: none) {
-    .file-card:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .file-card:focus-visible {
       box-shadow: var(--focus-ring);
     }
   }
@@ -135,10 +135,12 @@
     cursor: zoom-in;
   }
 
-  .file-card-row__preview[data-pointer-return]:focus-visible,
-  .file-card-row__open[data-pointer-return]:focus-visible {
-    outline: none;
-    box-shadow: none;
+  @media (forced-colors: none) {
+    .file-card-row__preview[data-pointer-return]:focus-visible,
+    .file-card-row__open[data-pointer-return]:focus-visible {
+      outline: none;
+      box-shadow: none;
+    }
   }
 
   .file-card-row__image {

@@ -88,8 +88,10 @@
     background: var(--sunken);
   }
 
-  .triage__progress:focus-visible {
-    box-shadow: var(--focus-ring);
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .triage__progress:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
   }
 
   .triage__plus {
@@ -268,8 +270,10 @@
     background: var(--ink-hover-soft);
   }
 
-  .triage__qitem:focus-visible {
-    box-shadow: var(--focus-ring);
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .triage__qitem:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
   }
 
   .triage__qitem--active {
@@ -813,9 +817,15 @@
     color: var(--ink-4);
   }
 
-  .triage__reply-input:focus-visible {
-    border-color: var(--focus);
-    box-shadow: var(--focus-ring);
+  .triage__reply-input:focus {
+    border-color: var(--ink);
+  }
+
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .triage__reply-input:focus-visible {
+      border-color: var(--focus);
+      box-shadow: var(--focus-ring);
+    }
   }
 
   .triage__reply-input:disabled {

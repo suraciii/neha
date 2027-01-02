@@ -216,3 +216,77 @@ describe("GroupThreadRootBar failure previews", () => {
     expect(waitingButton.textContent).not.toContain("The Model returned an empty reply.");
   });
 });
+
+describe("GroupThreadRootBar quiet running state", () => {
+  it("names a zero-reply running topic View Thread once on both layouts", () => {
+    for (const phone of [true, false]) {
+      const view = renderBar({
+        phone,
+        thread: summary("working", 0),
+        liveCoding: { running: 2, bot: "b1" },
+      });
+      const button = view.getByRole("button");
+      expect(button.getAttribute("data-thread-state")).toBe("running");
+      expect(button.textContent).toContain("View Thread");
+      expect(button.textContent).not.toContain("Working");
+      expect(button.textContent).not.toContain("×");
+      expect(button.getAttribute("aria-label")).toContain("View Thread");
+      expect(button.getAttribute("aria-label")?.match(/View Thread/g)).toHaveLength(1);
+      expect(button.getAttribute("aria-label")).not.toContain("Working");
+      expect(button.querySelector('use[href$="i-coding"]')).toBeNull();
+      expect(
+        [...button.querySelectorAll("span")].some((span) =>
+          span.classList.contains("thread-pulse"),
+        ),
+      ).toBe(false);
+      view.unmount();
+    }
+  });
+
+  it("uses the reply count for a running topic with replies and no live coding mark", () => {
+    const view = renderBar({
+      phone: false,
+      thread: summary("working", 2),
+      liveCoding: { running: 2, bot: "b1" },
+    });
+    const button = view.getByRole("button");
+    expect(button.textContent).toContain("2 replies");
+    expect(button.textContent).not.toContain("Working");
+    expect(button.textContent).not.toContain("×");
+    expect(button.getAttribute("aria-label")).toContain("2 replies");
+    expect(button.getAttribute("aria-label")?.match(/2 replies/g)).toHaveLength(1);
+    expect(button.getAttribute("aria-label")).not.toContain("Working");
+    expect(button.getAttribute("aria-label")).not.toContain("running");
+    expect(button.querySelector('use[href$="i-coding"]')).toBeNull();
+  });
+
+  it("keeps the waiting and failed marks while dropping the live mark", () => {
+    const waiting = renderBar({
+      phone: true,
+      thread: summary("waiting", 0),
+      waiting: { prompt: "Needs you", bot: "b1", kind: "approval" },
+      liveCoding: { running: 1, bot: "b1" },
+    });
+    expect(waiting.getByRole("button").textContent).toContain("Needs you");
+    expect(waiting.getByRole("button").textContent).not.toContain("×");
+    waiting.unmount();
+
+    const failed = renderBar({
+      phone: false,
+      thread: summary("failed", 0),
+    });
+    const failedButton = failed.getByRole("button");
+    expect(failedButton.textContent).toContain("Failed");
+    expect(failedButton.textContent).not.toContain("Draft");
+    expect(failedButton.getAttribute("aria-label")?.match(/Failed/g)).toHaveLength(1);
+    expect(failedButton.textContent).not.toContain("×");
+  });
+
+  it("localizes View Thread in Chinese", () => {
+    flush(() => setLocale("zh-CN"));
+    const view = renderBar({ phone: false, thread: summary("working", 0) });
+    expect(view.getByRole("button").textContent).toContain("查看话题");
+    expect(view.getByRole("button").getAttribute("aria-label")).toContain("查看话题");
+    expect(view.getByRole("button").textContent).not.toContain("正在处理");
+  });
+});

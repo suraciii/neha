@@ -174,6 +174,7 @@ function quotaBannerText(text: string): string | JSX.Element[] {
 function GroupFilterMount(props: {
   setMount: (element: HTMLElement | undefined) => void;
   clearMount: (element: HTMLElement) => void;
+  head?: boolean;
 }) {
   let element: HTMLDivElement | undefined;
   onCleanup(() => {
@@ -183,8 +184,9 @@ function GroupFilterMount(props: {
   });
   return (
     <div
-      class="chat__group-views-actions"
-      data-group-views-actions="true"
+      class={props.head ? "chat__head-filter" : "chat__group-views-actions"}
+      data-group-views-actions={props.head ? undefined : "true"}
+      data-head-filter={props.head ? "true" : undefined}
       ref={(node) => {
         element = node;
         props.setMount(node);
@@ -607,6 +609,7 @@ export default function ChatView(props: ChatViewProps) {
     return task?.task ?? thread;
   };
   let boardFilterTrigger: HTMLButtonElement | undefined;
+  const [boardArchiveVisible, setBoardArchiveVisible] = createSignal(false);
   const [groupFilterMount, setGroupFilterMount] = createSignal<HTMLElement>();
   const clearGroupFilterMount = (element: HTMLElement) => {
     setGroupFilterMount((current) => (current === element ? undefined : current));
@@ -1679,6 +1682,39 @@ export default function ChatView(props: ChatViewProps) {
     }
     parts.push(...filter.tags);
     return parts.join(" · ");
+  };
+  const boardFilterButton = () => (
+    <IconButton
+      ref={(element) => {
+        boardFilterTrigger = element;
+      }}
+      class="board-lanes__filter-button"
+      data-filter-active={taskFilterActive(boardFilter()) ? "true" : undefined}
+      variant="ghost"
+      size="sm"
+      icon="filter"
+      label={taskFilterActive(boardFilter()) ? t("task.filter.active") : t("task.filter.entry")}
+      ariaHasPopup="dialog"
+      ariaExpanded={boardFilterOpen()}
+      onClick={() => setBoardFilterOpen(true)}
+    />
+  );
+  // The active-task filter only has a target while the Group Board shows its
+  // active tasks: not on the archived view and not on an unfiltered empty board.
+  const boardFilterAvailable = () =>
+    !boardArchiveVisible() && (tasks().length > 0 || taskFilterActive(boardFilter()));
+  const archiveReturnFallback = (): HTMLElement | undefined => {
+    const container = chatSection;
+    if (!container?.isConnected) return undefined;
+    const candidates = container.querySelectorAll<HTMLElement>(
+      '[data-group-views] .segmented__item[tabindex="0"], .chat__head .chat__group-switch .segmented__item[tabindex="0"]',
+    );
+    for (const candidate of candidates) {
+      if (candidate.closest(".sr-only")) continue;
+      const rect = candidate.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return candidate;
+    }
+    return undefined;
   };
 
   const hasTrackTargetsFromChat = () =>
@@ -2787,6 +2823,21 @@ export default function ChatView(props: ChatViewProps) {
             groupNotifications={groupNotifications}
             groupView={groupView()}
             onGroupView={chooseGroupView}
+            viewFilter={
+              !groupPhone() ? (
+                groupView() === "board" ? (
+                  boardFilterAvailable() ? (
+                    boardFilterButton()
+                  ) : undefined
+                ) : groupView() === "threads" ? (
+                  <GroupFilterMount
+                    head
+                    setMount={(element) => setGroupFilterMount(element)}
+                    clearMount={clearGroupFilterMount}
+                  />
+                ) : undefined
+              ) : undefined
+            }
             taskCount={hasAnyTasks() ? Math.max(activeTaskCount(), 1) : 0}
             hasThreads={hasGroupThreads()}
             unreadThreadCount={unreadThreadList().length}
@@ -2841,10 +2892,19 @@ export default function ChatView(props: ChatViewProps) {
                 items={mobileGroupViewItems()}
                 onChange={(next) => chooseGroupView(next)}
               />
-              <GroupFilterMount
-                setMount={(element) => setGroupFilterMount(element)}
-                clearMount={clearGroupFilterMount}
-              />
+              <Show
+                when={groupView() === "board"}
+                fallback={
+                  <GroupFilterMount
+                    setMount={(element) => setGroupFilterMount(element)}
+                    clearMount={clearGroupFilterMount}
+                  />
+                }
+              >
+                <div class="chat__group-views-actions" data-group-views-actions="true">
+                  <Show when={boardFilterAvailable()}>{boardFilterButton()}</Show>
+                </div>
+              </Show>
             </div>
           </Show>
           <Show when={!ports.team.group() && coding.hostDirectory().active.length > 0}>
@@ -3072,6 +3132,8 @@ export default function ChatView(props: ChatViewProps) {
                         archivedTasksLoading={archivedTasksLoading()}
                         archivedTasksError={archivedTasksError()}
                         onLoadArchived={(force) => loadArchivedTasks(group().id, force)}
+                        onArchiveViewChange={setBoardArchiveVisible}
+                        archiveReturnFallback={archiveReturnFallback}
                         onArchiveCompleted={async () => {
                           await ports.workspace.commands.command("task_archive_completed", {
                             chat: group().id,
@@ -3157,40 +3219,18 @@ export default function ChatView(props: ChatViewProps) {
                           </Show>
                         }
                         barActions={
-                          <>
-                            <IconButton
-                              ref={(element) => {
-                                boardFilterTrigger = element;
-                              }}
-                              class="board-lanes__filter-button"
-                              data-filter-active={
-                                taskFilterActive(boardFilter()) ? "true" : undefined
-                              }
-                              variant="ghost"
-                              size="sm"
-                              icon="filter"
-                              label={
-                                taskFilterActive(boardFilter())
-                                  ? t("task.filter.active")
-                                  : t("task.filter.entry")
-                              }
-                              ariaHasPopup="dialog"
-                              ariaExpanded={boardFilterOpen()}
-                              onClick={() => setBoardFilterOpen(true)}
-                            />
-                            <Show when={canPostGroup(group(), ports.workspace.account())}>
-                              <button
-                                type="button"
-                                class="board-lanes__create"
-                                onClick={() => setTaskForm({ mode: "create" })}
-                              >
-                                <span class="board-lanes__create-face">
-                                  <Icon name="plus" size="sm" />
-                                  {t("task.create")}
-                                </span>
-                              </button>
-                            </Show>
-                          </>
+                          <Show when={canPostGroup(group(), ports.workspace.account())}>
+                            <button
+                              type="button"
+                              class="board-lanes__create"
+                              onClick={() => setTaskForm({ mode: "create" })}
+                            >
+                              <span class="board-lanes__create-face">
+                                <Icon name="plus" size="sm" />
+                                {t("task.create")}
+                              </span>
+                            </button>
+                          </Show>
                         }
                         account={ports.workspace.account()}
                         commands={ports.workspace.commands}
@@ -3295,7 +3335,7 @@ export default function ChatView(props: ChatViewProps) {
                         ? () => ports.session.onMarkAllThreadsRead()?.(group().id)
                         : undefined
                     }
-                    filterMount={groupPhone() ? groupFilterMount() : undefined}
+                    filterMount={groupFilterMount()}
                   />
                 </Loading>
               </section>

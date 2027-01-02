@@ -45,7 +45,7 @@
   }
 
   @media (forced-colors: none) {
-    .tab-pill:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .tab-pill:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }
@@ -56,7 +56,7 @@
   }
 
   @media (forced-colors: none) {
-    .tab-panel:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .tab-panel:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }

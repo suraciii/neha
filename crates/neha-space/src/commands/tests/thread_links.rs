@@ -675,7 +675,6 @@ async fn prepare_resume_keeps_the_trigger_turn_thread_note() {
         &HashMap::new(),
         None,
         &origins(),
-        false,
     )
     .await
     .expect("prepare_resume succeeds");
@@ -934,6 +933,7 @@ async fn pre_run_compaction_reattaches_the_trigger_turn_thread_note() {
         window,
         &snapshot,
         &interrupted.stopped_message_seqs,
+        &[],
     )
     .await;
     assert!(

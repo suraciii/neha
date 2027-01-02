@@ -118,9 +118,12 @@
     aspect-ratio: 1;
   }
 
-  .message-image[data-pointer-return]:focus-visible,
-  .message-images__stack[data-pointer-return]:focus-visible {
-    outline: none;
+  @media (forced-colors: none) {
+    .message-image[data-pointer-return]:focus-visible,
+    .message-images__stack[data-pointer-return]:focus-visible {
+      outline: none;
+      box-shadow: none;
+    }
   }
 
   .message-image__img {

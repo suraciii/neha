@@ -759,6 +759,47 @@ describe("TaskDialog", () => {
     expect(uncertain.view.container.querySelector("[data-task-recovery]")).toBeNull();
   });
 
+  it("shows a paused Task and continues it with a quiet reply", async () => {
+    const paused = renderDialog({
+      tasks: [taskOf({ state: "paused" })],
+    });
+    await waitFor(() => expect(element(paused.view, "[data-task-recovery]")).toBeTruthy());
+    const row = element<HTMLElement>(paused.view, "[data-task-recovery]");
+    expect(row.textContent).toContain(t("task.state.paused"));
+    expect(within(row).queryByRole("button", { name: t("task.setState.toReady") })).toBeNull();
+    const button = within(row).getByRole("button", { name: t("chat.activity.continue") });
+    expect(button.className).toContain("btn--quiet");
+    flush(() => fireEvent.click(button));
+    await waitFor(() =>
+      expect(called(paused.command, "message_send")).toEqual([
+        {
+          chat: "board1",
+          text: "@Scout Continue",
+          reply_to: "m1",
+          locale: "en-US",
+          mentions: ["b1"],
+        },
+      ]),
+    );
+    expect(called(paused.command, "task_set_state")).toEqual([]);
+  });
+
+  it("resumes an unassigned paused standalone Board Task by setting it Ready", async () => {
+    const paused = renderDialog({
+      tasks: [taskOf({ state: "paused", assignee: null })],
+    });
+    await waitFor(() => expect(element(paused.view, "[data-task-recovery]")).toBeTruthy());
+    const row = element<HTMLElement>(paused.view, "[data-task-recovery]");
+    expect(row.textContent).toContain(t("task.state.paused"));
+    expect(within(row).queryByRole("button", { name: t("chat.activity.continue") })).toBeNull();
+    const start = within(row).getByRole("button", { name: t("task.setState.toReady") });
+    flush(() => fireEvent.click(start));
+    await waitFor(() =>
+      expect(called(paused.command, "task_set_state")).toEqual([{ task: "t1", state: "ready" }]),
+    );
+    expect(called(paused.command, "message_send")).toEqual([]);
+  });
+
   it("folds the Task state timeline into the byline and reuses the loaded task_show data", async () => {
     const history = [
       {
@@ -977,6 +1018,11 @@ describe("TaskDialog", () => {
       {
         task: taskOf({ state: "draft", assignee: null }),
         expected: ["copy-link", "complete", "set-ready", "open-source", "edit", "cancel"],
+        separators: 2,
+      },
+      {
+        task: taskOf({ state: "paused", assignee: null }),
+        expected: ["copy-link", "set-ready", "open-source", "edit", "cancel"],
         separators: 2,
       },
       {

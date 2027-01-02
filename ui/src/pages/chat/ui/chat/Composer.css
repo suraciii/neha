@@ -319,7 +319,7 @@
   }
 
   @media (forced-colors: none) {
-    .composer__next-suggestion:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .composer__next-suggestion:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }
@@ -533,9 +533,13 @@
   }
 
   /* The field gains depth rather than a black outline. Buttons inside it
-     keep their own keyboard feedback, without also focusing the whole pill. */
-  .composer__pill:has(.composer__input:focus) {
-    box-shadow: var(--elev-composer-focus);
+     keep their own keyboard feedback, without also focusing the whole pill.
+     Pointer focus shows only this depth; keyboard modality plus
+     :focus-visible draws the shared blue ring below. */
+  @media (forced-colors: none) {
+    :where(html[data-input-modality="pointer"]) .composer__pill:has(.composer__input:focus) {
+      box-shadow: var(--elev-composer-focus);
+    }
   }
 
   .composer--dragging .composer__pill {
@@ -585,20 +589,24 @@
     color: var(--ink-4);
   }
 
-  /* The pill owns the keyboard ring: pointer clicks keep --elev-composer-focus,
-     while keyboard navigation draws the shared blue --focus-ring on the pill. */
+  /* The pill owns the keyboard ring: focus provides the editing feedback,
+     while keyboard modality plus :focus-visible draws the shared blue
+     --focus-ring on the pill. The inner textarea never paints its own ring. */
   .composer:focus-within .composer__input {
     outline: none;
     box-shadow: none;
   }
 
   @media (forced-colors: none) {
-    .composer__pill:has(.composer__input:focus-visible) {
+    :where(html:not([data-input-modality="pointer"]))
+      .composer__pill:has(.composer__input:focus-visible) {
       box-shadow: var(--focus-ring);
     }
 
-    :is(.chat__head, .composer, .chat__bot-actions) button:focus-visible,
-    .activity__head:focus-visible {
+    :where(html:not([data-input-modality="pointer"]))
+      :is(.chat__head, .composer, .chat__bot-actions)
+      button:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .activity__head:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }
@@ -1291,11 +1299,15 @@
     }
   }
 
-  @media (max-width: 900px) {
-    .chat--group .composer__pill:has(.composer__input:focus) {
+  @media (max-width: 900px) and (forced-colors: none) {
+    :where(html[data-input-modality="pointer"])
+      .chat--group
+      .composer__pill:has(.composer__input:focus) {
       box-shadow: var(--elev-composer-focus);
     }
+  }
 
+  @media (max-width: 900px) {
     .chat--group .composer__attach:active:not(:disabled) {
       transform: translateY(1px);
     }
@@ -1318,14 +1330,18 @@
       outline: 1px solid var(--control-line);
     }
 
-    .chat--group .composer__pill:has(.composer__input:focus:not(:focus-visible)) {
+    :where(html[data-input-modality="pointer"])
+      .chat--group
+      .composer__pill:has(.composer__input:focus) {
       outline: 2px solid var(--ink);
       box-shadow: none;
     }
   }
 
   @media (forced-colors: none) {
-    .chat--group .composer__pill:has(.composer__input:focus-visible) {
+    :where(html:not([data-input-modality="pointer"]))
+      .chat--group
+      .composer__pill:has(.composer__input:focus-visible) {
       outline: none;
       box-shadow: var(--focus-ring);
     }
@@ -1875,16 +1891,34 @@
       display: none;
     }
 
-    .composer.composer--a5 .composer__pill:has(.composer__input:focus-visible) {
-      box-shadow: var(--focus-ring);
-    }
-
     @media (forced-colors: none) {
-      .composer.composer--a5 .composer__attach:focus-visible,
-      .composer.composer--a5 .composer__mic:focus-visible,
-      .composer.composer--a5 .composer__voice:focus-visible,
-      .composer.composer--a5 .composer__stop:focus-visible,
-      .composer.composer--a5 .btn.composer__send:focus-visible {
+      :where(html[data-input-modality="pointer"])
+        .composer.composer--a5
+        .composer__pill:has(.composer__input:focus) {
+        box-shadow: var(--elev-composer-focus);
+      }
+
+      :where(html:not([data-input-modality="pointer"]))
+        .composer.composer--a5
+        .composer__pill:has(.composer__input:focus-visible) {
+        box-shadow: var(--focus-ring);
+      }
+
+      :where(html:not([data-input-modality="pointer"]))
+        .composer.composer--a5
+        .composer__attach:focus-visible,
+      :where(html:not([data-input-modality="pointer"]))
+        .composer.composer--a5
+        .composer__mic:focus-visible,
+      :where(html:not([data-input-modality="pointer"]))
+        .composer.composer--a5
+        .composer__voice:focus-visible,
+      :where(html:not([data-input-modality="pointer"]))
+        .composer.composer--a5
+        .composer__stop:focus-visible,
+      :where(html:not([data-input-modality="pointer"]))
+        .composer.composer--a5
+        .btn.composer__send:focus-visible {
         outline: none;
         box-shadow: var(--focus-ring);
       }
@@ -1908,6 +1942,18 @@
         outline-offset: 2px;
         box-shadow: none;
       }
+    }
+  }
+
+  /* A5 can sit inside a Group Thread: keep the Group contrast outline and
+     drop the pointer elevation so the two never paint together. */
+  @media (prefers-contrast: more) and (forced-colors: none) {
+    :where(html[data-input-modality="pointer"])
+      .chat--group
+      .composer.composer--a5
+      .composer__pill:has(.composer__input:focus) {
+      outline: 2px solid var(--ink);
+      box-shadow: none;
     }
   }
 

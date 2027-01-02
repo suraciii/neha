@@ -362,6 +362,14 @@ export default function TaskDialog(props: TaskDialogProps) {
   };
   const taskRecovery = createMemo(() => {
     const current = shownTask();
+    if (current !== null && current.state === "paused") {
+      return {
+        icon: "pause" as const,
+        label: t("task.state.paused"),
+        tone: "normal" as const,
+        actionTone: "quiet" as const,
+      };
+    }
     if (current === null || current.state !== "in_progress") return null;
     const live = taskLive();
     if (live === null) return null;
@@ -522,6 +530,8 @@ export default function TaskDialog(props: TaskDialogProps) {
         return "connected";
       case "danger":
         return state === "blocked" ? "attention" : "failed";
+      case "warning":
+        return "attention";
       default:
         return "idle";
     }
@@ -1552,7 +1562,7 @@ export default function TaskDialog(props: TaskDialogProps) {
   async function setTaskState(): Promise<void> {
     const current = shownTask();
     if (current === null || taskBusy() || permissions()?.canSetState !== true) return;
-    if (current.state !== "draft") return;
+    if (current.state !== "draft" && current.state !== "paused") return;
     const plan =
       resolvedKind() === "group"
         ? planPlainGroupReady(group(), current, props.bots)
@@ -1587,7 +1597,7 @@ export default function TaskDialog(props: TaskDialogProps) {
         latest === null ||
         latest.task !== current.task ||
         permissions()?.canSetState !== true ||
-        latest.state !== "draft"
+        (latest.state !== "draft" && latest.state !== "paused")
       ) {
         if (updatedAssignee && taskTargetKey(currentTarget()) === key) {
           refreshAfterAction(target);
@@ -2072,6 +2082,23 @@ export default function TaskDialog(props: TaskDialogProps) {
                     onClick={() => void continueTask()}
                   >
                     <span>{t("chat.activity.continue")}</span>
+                  </Button>
+                </Show>
+                <Show
+                  when={
+                    shownTask()?.state === "paused" &&
+                    taskContinueTarget() === null &&
+                    permissions()?.canSetState === true
+                  }
+                >
+                  <Button
+                    variant={recovery().actionTone}
+                    size="sm"
+                    class="task-dialog__recovery-action"
+                    disabled={taskBusy()}
+                    onClick={() => void setTaskState()}
+                  >
+                    <span>{t("task.setState.toReady")}</span>
                   </Button>
                 </Show>
               </div>

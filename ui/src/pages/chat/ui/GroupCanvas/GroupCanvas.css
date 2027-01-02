@@ -135,11 +135,11 @@
     color: var(--ink-4);
   }
 
-  .group-canvas__textarea:hover:not(:disabled) {
+  .group-canvas__textarea:hover:not(:disabled):not(:focus) {
     border-color: var(--control-line);
   }
 
-  .group-canvas__textarea:focus-visible {
+  .group-canvas__textarea:focus {
     border-color: var(--ink);
   }
 

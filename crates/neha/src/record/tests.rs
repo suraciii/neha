@@ -2808,6 +2808,7 @@ fn every_task_state_names_its_wire_value() {
         TaskState::Claimed,
         TaskState::InProgress,
         TaskState::Blocked,
+        TaskState::Paused,
         TaskState::Completed,
         TaskState::Failed,
         TaskState::Canceled,
@@ -2901,6 +2902,7 @@ fn task_state_can_transition_to_covers_allowed_and_disallowed_edges() {
         TaskState::Claimed,
         TaskState::InProgress,
         TaskState::Blocked,
+        TaskState::Paused,
         TaskState::Completed,
         TaskState::Failed,
         TaskState::Canceled,
@@ -2928,11 +2930,19 @@ fn task_state_can_transition_to_covers_allowed_and_disallowed_edges() {
         (TaskState::Waiting, TaskState::Claimed),
         (TaskState::Waiting, TaskState::Failed),
         (TaskState::Ready, TaskState::Failed),
+        (TaskState::Ready, TaskState::Paused),
+        (TaskState::Draft, TaskState::Paused),
+        (TaskState::Waiting, TaskState::Paused),
         (TaskState::Claimed, TaskState::Waiting),
         (TaskState::Completed, TaskState::Blocked),
         (TaskState::Completed, TaskState::Claimed),
         (TaskState::Completed, TaskState::Failed),
         (TaskState::Completed, TaskState::Canceled),
+        (TaskState::Completed, TaskState::Paused),
+        (TaskState::Failed, TaskState::Paused),
+        (TaskState::Paused, TaskState::Claimed),
+        (TaskState::Paused, TaskState::Completed),
+        (TaskState::Paused, TaskState::Failed),
         (TaskState::Failed, TaskState::Blocked),
         (TaskState::Failed, TaskState::Claimed),
     ] {
@@ -2946,6 +2956,14 @@ fn task_state_can_transition_to_covers_allowed_and_disallowed_edges() {
         (TaskState::InProgress, TaskState::Waiting),
         (TaskState::Blocked, TaskState::Waiting),
         (TaskState::Ready, TaskState::Waiting),
+        (TaskState::Claimed, TaskState::Paused),
+        (TaskState::InProgress, TaskState::Paused),
+        (TaskState::Blocked, TaskState::Paused),
+        (TaskState::Paused, TaskState::Draft),
+        (TaskState::Paused, TaskState::Waiting),
+        (TaskState::Paused, TaskState::Ready),
+        (TaskState::Paused, TaskState::InProgress),
+        (TaskState::Paused, TaskState::Canceled),
         (TaskState::Completed, TaskState::InProgress),
         (TaskState::Failed, TaskState::InProgress),
     ] {
@@ -2954,6 +2972,68 @@ fn task_state_can_transition_to_covers_allowed_and_disallowed_edges() {
             "allowed transition {from:?} -> {to:?} must be accepted"
         );
     }
+}
+
+#[test]
+fn paused_and_user_stop_versions_gate_writers_but_keep_n_minus_one_records_readable() {
+    let task = Id::new();
+    let by = Id::new();
+    let paused = json!({"task": task, "state": "paused", "by": by});
+    // Readers accept the v1/v2 N-1 records and the new versions.
+    assert!(
+        EventKind::TaskStateChanged
+            .check_version(1, &paused)
+            .is_ok()
+    );
+    assert!(
+        EventKind::TaskStateChanged
+            .check_version(2, &paused)
+            .is_ok()
+    );
+    assert!(
+        EventKind::TaskStateChanged
+            .check_version(3, &paused)
+            .is_ok()
+    );
+    // Writers must name the version that introduced the value.
+    let bad_paused = EventDraft::new(
+        EventKind::TaskStateChanged,
+        Author::User(by),
+        paused.clone(),
+    )
+    .at_version(2);
+    assert!(matches!(
+        bad_paused.validate(),
+        Err(EventDataError::Data(message)) if message.contains("paused")
+    ));
+    let good_paused =
+        EventDraft::new(EventKind::TaskStateChanged, Author::User(by), paused).at_version(3);
+    assert!(good_paused.validate().is_ok());
+
+    let stopped = json!({
+        "run": task,
+        "status": "cancelled",
+        "reply": null,
+        "usage": null,
+        "error": null,
+        "stop_cause": "user_stop",
+        "tainted": false,
+        "external_taint": false,
+        "subagents_pending": false,
+    });
+    assert!(EventKind::RunFinished.check_version(1, &stopped).is_ok());
+    assert!(EventKind::RunFinished.check_version(2, &stopped).is_ok());
+    let bad_stopped = EventDraft::new(EventKind::RunFinished, Author::Bot(by), stopped.clone())
+        .at_version(1)
+        .acting(by);
+    assert!(matches!(
+        bad_stopped.validate(),
+        Err(EventDataError::Data(message)) if message.contains("User")
+    ));
+    let good_stopped = EventDraft::new(EventKind::RunFinished, Author::Bot(by), stopped)
+        .at_version(2)
+        .acting(by);
+    assert!(good_stopped.validate().is_ok());
 }
 
 #[test]

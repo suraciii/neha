@@ -109,11 +109,11 @@
 
   .digest-card__group-row:focus-visible {
     border-radius: var(--r-sm);
-    box-shadow: var(--focus-ring);
   }
 
   @media (forced-colors: none) {
-    .digest-card__group-row:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .digest-card__group-row:focus-visible {
+      box-shadow: var(--focus-ring);
       outline: none;
     }
   }

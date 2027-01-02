@@ -50,7 +50,7 @@
   }
 
   @media (forced-colors: none) {
-    .split-resizer:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .split-resizer:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }

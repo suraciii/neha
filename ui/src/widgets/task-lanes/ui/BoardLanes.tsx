@@ -60,7 +60,7 @@ import { Select } from "@/shared/ui/Field";
 import FilterChip from "@/shared/ui/FilterChip";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
-import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import { MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 import { type TaskMenuSource, taskMenuActionCount } from "../model/taskMenu";
 import TaskCardMenu from "./TaskCardMenu";
 import "./BoardLanes.css";
@@ -154,6 +154,12 @@ interface BoardTaskLanesProps {
   // Clearable filter summary shown under the Group Board's bar while a filter
   // is active.
   filterInfo?: JSX.Element;
+  // Tells the page when the Group Board shows its archived view so the
+  // active-task filter entry can leave the header.
+  onArchiveViewChange?: (showing: boolean) => void;
+  // The visible view-switch tab to receive focus when returning from Archived
+  // and the Group Board entry that opened it is gone.
+  archiveReturnFallback?: () => HTMLElement | undefined;
 }
 
 export interface BoardTaskAttachment {
@@ -191,6 +197,16 @@ const READING_LINE_FALLBACK = 56;
 const LANE_ICONS: Record<BoardTaskLane, IconName | null> = {
   todo: "clock",
   doing: "play",
+  attention: "alert",
+  done: "check",
+  canceled: null,
+};
+
+// The Group reading Board keeps its own quiet icon set: the shared lanes keep
+// the standalone Board and All Tasks glyphs.
+const GROUP_LANE_ICONS: Record<BoardTaskLane, IconName | null> = {
+  todo: "inbox",
+  doing: "clock",
   attention: "alert",
   done: "check",
   canceled: null,
@@ -539,6 +555,9 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   let focusInLanes = false;
   let lastOpenOrder: Array<{ task: string; thread: string }> = [];
   let savedScrollTop = 0;
+  let archiveFocusAction: "none" | "enter" | "return" = "none";
+  let archiveReturnTarget: HTMLElement | undefined;
+  let archiveReturnKind: "jump" | "archive-link" | "empty-archive" | undefined;
   const laneElements = new Map<ReadingLane, HTMLElement>();
 
   onCleanup(() => {
@@ -552,6 +571,9 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     () => props.containerKey,
     (key, previous) => {
       if (previous === undefined || key === previous) return;
+      archiveFocusAction = "none";
+      archiveReturnTarget = undefined;
+      archiveReturnKind = undefined;
       setShowArchived(false);
       setDoneExpanded(false);
       setConfirmArchiveCompleted(false);
@@ -727,6 +749,26 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
       items: laneTasks().get(lane) ?? [],
     }));
   });
+  // Wide Group columns keep their four physical lanes, but the jump menu names
+  // the two attention segments separately when both exist.
+  const wideReadingGroups = createMemo<ReadingGroup[]>(() => {
+    if (!groupReading() || stacked()) return [];
+    const groups: ReadingGroup[] = [];
+    for (const lane of BOARD_TASK_LANES) {
+      if (lane === "attention") {
+        if (directTasks().length > 0) {
+          groups.push({ key: "direct", items: directTasks() });
+        }
+        if (attentionRestTasks().length > 0) {
+          groups.push({ key: "attention", items: attentionRestTasks() });
+        }
+        continue;
+      }
+      const items = laneTasks().get(lane) ?? [];
+      if (items.length > 0) groups.push({ key: lane, items });
+    }
+    return groups;
+  });
   const canceled = createMemo(() => laneTasks().get("canceled") ?? []);
   const onlyCanceled = () =>
     visible().length > 0 &&
@@ -734,15 +776,18 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
       (task) => (groupReading() ? readingLane(task) : effectiveLane(task)) === "canceled",
     );
   const filtered = () => taskFilterActive(props.filter);
+  const blankBoard = () => groupReading() && !filtered() && visible().length === 0;
 
   // Open Canceled work is a reading group too. A closed fold has no geometry
   // and no jump row; only-canceled lists keep their summary as the sole title.
   const readingGroups = createMemo<ReadingLane[]>(() => [
-    ...laneGroups().map((group) => group.key),
+    ...(groupReading() && !stacked() ? wideReadingGroups() : laneGroups())
+      .filter((group) => group.items.length > 0)
+      .map((group) => group.key),
     ...(canceledOpen() && canceled().length > 0 ? (["canceled"] as const) : []),
   ]);
   const currentBarVisible = () =>
-    stacked() && (groupReading() || (visible().length > 0 && !onlyCanceled()));
+    stacked() && (groupReading() ? !blankBoard() : visible().length > 0 && !onlyCanceled());
   const currentLane = () => {
     if (!currentBarVisible()) return null;
     const list = readingGroups();
@@ -753,7 +798,15 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     return selected;
   };
   const jumpable = () =>
-    currentBarVisible() && currentLane() !== null && readingGroups().length > 1;
+    groupReading()
+      ? (stacked() ? currentLane() !== null : true) &&
+        readingGroups().length > 0 &&
+        (readingGroups().length > 1 || props.onLoadArchived !== undefined)
+      : currentBarVisible() && currentLane() !== null && readingGroups().length > 1;
+  // When the Group Board has no visible group menu trigger but archive access
+  // exists, the bar carries one quiet text entry instead of a triggerless menu.
+  const archiveFallbackVisible = () =>
+    groupReading() && props.onLoadArchived !== undefined && visible().length > 0 && !jumpable();
 
   function groupItems(lane: ReadingLane): TaskView[] {
     if (lane === "canceled") return canceled();
@@ -765,9 +818,28 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   }
 
   function groupElement(lane: ReadingLane): HTMLElement | undefined {
-    return lane === "canceled"
-      ? (root?.querySelector<HTMLElement>(".board-lanes__canceled") ?? undefined)
-      : laneElements.get(lane);
+    if (lane === "canceled") {
+      return root?.querySelector<HTMLElement>(".board-lanes__canceled") ?? undefined;
+    }
+    if (groupReading() && !stacked() && (lane === "direct" || lane === "attention")) {
+      return root?.querySelector<HTMLElement>(`#board-lane-${lane}`) ?? undefined;
+    }
+    return laneElements.get(lane);
+  }
+
+  function firstTaskIn(lane: ReadingLane): HTMLElement | undefined {
+    if (lane === "canceled") {
+      return root?.querySelector<HTMLElement>(".board-lanes__canceled [data-task]") ?? undefined;
+    }
+    if (groupReading() && !stacked() && (lane === "direct" || lane === "attention")) {
+      return (
+        root?.querySelector<HTMLElement>(`[data-reading-group="${lane}"] [data-task]`) ?? undefined
+      );
+    }
+    const section =
+      laneElements.get(lane) ??
+      (lane === "direct" ? root?.querySelector<HTMLElement>('[data-lane="direct"]') : undefined);
+    return section?.querySelector<HTMLElement>("[data-task]") ?? undefined;
   }
 
   function readingLineOf(element: HTMLElement): number {
@@ -863,6 +935,12 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
       if (!available) setJumpOpen(false);
     },
   );
+  createEffect(
+    () => stacked(),
+    () => {
+      if (groupReading()) setJumpOpen(false);
+    },
+  );
 
   // If filtering or a layout change removes the focused bar/menu, keep the
   // keyboard in the visible list. Initial mounting never takes focus.
@@ -877,13 +955,133 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     }),
     () => {
       queueMicrotask(() => {
-        if (!root?.isConnected || !focusInLanes) return;
+        if (!root?.isConnected || !focusInLanes || (groupReading() && showArchived())) return;
         const active = root.ownerDocument.activeElement;
         if (active !== null && active !== root.ownerDocument.body) return;
         const canceledElement = root.querySelector<HTMLDetailsElement>(".board-lanes__canceled");
         const summary = canceledElement?.querySelector<HTMLElement>("summary");
         if (summary?.isConnected && (onlyCanceled() || canceledElement?.open === true)) {
           summary.focus({ preventScroll: true });
+        } else {
+          root.focus({ preventScroll: true });
+        }
+      });
+    },
+  );
+
+  createEffect(
+    () => [props.onArchiveViewChange, showArchived()] as const,
+    ([notify, shown]) => {
+      notify?.(shown);
+    },
+  );
+
+  function openArchived(
+    opener?: HTMLElement,
+    kind?: "jump" | "archive-link" | "empty-archive",
+  ): void {
+    if (groupReading()) {
+      archiveReturnTarget = opener;
+      archiveReturnKind = kind;
+      archiveFocusAction = "enter";
+    }
+    setShowArchived(true);
+  }
+
+  function closeArchived(): void {
+    if (groupReading()) archiveFocusAction = "return";
+    setShowArchived(false);
+  }
+
+  function resolveArchiveReturnTarget(): HTMLElement | undefined {
+    const original = archiveReturnTarget;
+    const kind = archiveReturnKind;
+    archiveReturnTarget = undefined;
+    archiveReturnKind = undefined;
+    if (original?.isConnected) return original;
+    const byKind =
+      kind === "jump"
+        ? root?.querySelector<HTMLElement>(".board-lanes__jump-control")
+        : kind === "archive-link"
+          ? root?.querySelector<HTMLElement>(".board-lanes__archive-link")
+          : kind === "empty-archive"
+            ? root?.querySelector<HTMLElement>(".board-lanes__empty-archive")
+            : undefined;
+    if (byKind?.isConnected) return byKind;
+    const fallback = props.archiveReturnFallback?.();
+    if (fallback?.isConnected) return fallback;
+    return undefined;
+  }
+
+  function nearestScrollHost(target: HTMLElement): HTMLElement | null {
+    for (let parent = target.parentElement; parent !== null; parent = parent.parentElement) {
+      const style = getComputedStyle(parent);
+      if (/(auto|scroll|overlay)/.test(`${style.overflowX} ${style.overflowY}`)) return parent;
+    }
+    return null;
+  }
+
+  function revealFocusedRow(target: HTMLElement): void {
+    const host = nearestScrollHost(target);
+    if (host === null) return;
+    const rect = target.getBoundingClientRect();
+    const box = host.getBoundingClientRect();
+    const margin = 4;
+    const tall = rect.height > box.height - margin * 2;
+    if (
+      !tall &&
+      rect.top >= box.top + margin &&
+      rect.bottom <= box.bottom - margin &&
+      rect.left >= box.left - 0.5 &&
+      rect.right <= box.right + 0.5
+    ) {
+      return;
+    }
+    if (typeof target.scrollIntoView === "function") {
+      target.scrollIntoView({
+        block: tall ? "start" : "nearest",
+        inline: "nearest",
+      });
+    }
+    const after = target.getBoundingClientRect();
+    const bounds = host.getBoundingClientRect();
+    if (tall) {
+      host.scrollTop += after.top - (bounds.top + margin);
+    } else if (after.top < bounds.top + margin) {
+      host.scrollTop -= bounds.top + margin - after.top;
+    } else if (after.bottom > bounds.bottom - margin) {
+      host.scrollTop += after.bottom - (bounds.bottom - margin);
+    }
+  }
+
+  // The Group Board moves focus into Archived and back only for its own
+  // explicit enter/return actions, and never when focus has already left the
+  // board or a container change reset the view. Standalone Boards keep their
+  // baseline focus behavior.
+  createEffect(
+    () => showArchived(),
+    (shown, previous) => {
+      if (previous === undefined) return;
+      if (!groupReading()) return;
+      const action = archiveFocusAction;
+      if (action === "none") return;
+      queueMicrotask(() => {
+        if (!root?.isConnected || untrack(showArchived) !== shown) return;
+        if (action !== archiveFocusAction) return;
+        archiveFocusAction = "none";
+        const active = root.ownerDocument.activeElement;
+        if (active !== null && active !== root.ownerDocument.body && !root.contains(active)) {
+          return;
+        }
+        if (shown) {
+          root
+            .querySelector<HTMLElement>(".board-lanes__archived-head button")
+            ?.focus({ preventScroll: true });
+          return;
+        }
+        const target = resolveArchiveReturnTarget();
+        if (target?.isConnected) {
+          target.focus({ preventScroll: true });
         } else {
           root.focus({ preventScroll: true });
         }
@@ -959,6 +1157,12 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
           text: task.state_reason?.trim() || t("boards.task.blocked"),
           tone: "blocked",
           icon: "message",
+        };
+      case "paused":
+        return {
+          text: t("task.state.paused"),
+          tone: "blocked",
+          icon: "pause",
         };
       case "failed":
         return {
@@ -1109,16 +1313,73 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   async function restoreArchived(task: TaskView): Promise<void> {
     const commands = props.commands;
     if (archiveBusy() || commands === undefined) return;
+    const scrollHost = root !== undefined ? nearestScrollHost(root) : null;
+    const previousScrollTop = scrollHost?.scrollTop ?? null;
+    const restoredIndex = archivedList().findIndex((item) => item.task === task.task);
+    const keepFocus = groupReading() && root?.contains(document.activeElement) === true;
     setArchiveBusy(true);
     setActionError(null);
     try {
       await commands.command("task_archive", { task: task.task, archived: false });
       props.onTaskChanged?.(task);
       await props.onLoadArchived?.(true);
+      if (keepFocus) {
+        queueMicrotask(() => {
+          if (!root?.isConnected || !showArchived()) return;
+          const active = document.activeElement;
+          if (active !== null && active !== document.body && active.isConnected) return;
+          if (scrollHost?.isConnected && previousScrollTop !== null) {
+            scrollHost.scrollTop = previousScrollTop;
+          }
+          const rows = [...root.querySelectorAll<HTMLButtonElement>(".board-lanes__archived-open")];
+          const next = rows[Math.min(Math.max(restoredIndex, 0), rows.length - 1)];
+          if (next !== undefined) {
+            next.focus({ preventScroll: true });
+            revealFocusedRow(next);
+            return;
+          }
+          root
+            .querySelector<HTMLButtonElement>(".board-lanes__archived-head button")
+            ?.focus({ preventScroll: true });
+        });
+      }
     } catch (reason) {
       setActionError(messageFor(reason));
     } finally {
       setArchiveBusy(false);
+    }
+  }
+
+  async function retryArchived(): Promise<void> {
+    const retryButton = root?.querySelector<HTMLButtonElement>(
+      ".board-lanes__banner .banner__retry",
+    );
+    const keepFocus =
+      groupReading() &&
+      retryButton !== undefined &&
+      retryButton !== null &&
+      document.activeElement === retryButton;
+    try {
+      await props.onLoadArchived?.(true);
+    } catch {
+      // The page reports a failed read through archivedTasksError.
+    } finally {
+      if (keepFocus) {
+        queueMicrotask(() => {
+          if (!root?.isConnected || !showArchived()) return;
+          const active = document.activeElement;
+          if (active !== null && active !== document.body && active.isConnected) return;
+          const first = root.querySelector<HTMLButtonElement>(".board-lanes__archived-open");
+          if (first !== null) {
+            first.focus({ preventScroll: true });
+            revealFocusedRow(first);
+            return;
+          }
+          root
+            .querySelector<HTMLButtonElement>(".board-lanes__archived-head button")
+            ?.focus({ preventScroll: true });
+        });
+      }
     }
   }
 
@@ -1349,6 +1610,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
         block: "start",
         behavior: reducedMotion() ? "auto" : "smooth",
       });
+      if (groupReading()) firstTaskIn(lane)?.focus({ preventScroll: true });
     };
     setJumpOpen(false);
     if (wasFolded) queueMicrotask(scroll);
@@ -1427,10 +1689,10 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
       : t("group.board.impact.other", { count });
   }
 
-  function attentionCue(task: TaskView): { kind: "failed" | "blocked"; text: string } {
-    return task.state === "failed"
-      ? { kind: "failed", text: t("chat.failed") }
-      : { kind: "blocked", text: t("group.directory.taskBlocked") };
+  function attentionCue(task: TaskView): { kind: "failed" | "blocked" | "paused"; text: string } {
+    if (task.state === "failed") return { kind: "failed", text: t("chat.failed") };
+    if (task.state === "paused") return { kind: "paused", text: t("task.state.paused") };
+    return { kind: "blocked", text: t("group.directory.taskBlocked") };
   }
 
   function doingCue(task: TaskView): {
@@ -1587,14 +1849,17 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   }
 
   function LaneHeading(props: { lane: ReadingLane }) {
+    const laneIcon = (lane: ReadingLane): IconName | undefined => {
+      if (lane === "direct") return undefined;
+      const icons = groupReading() ? GROUP_LANE_ICONS : LANE_ICONS;
+      return icons[lane as BoardTaskLane] ?? undefined;
+    };
     return (
       <>
         <Show
           when={props.lane === "direct"}
           fallback={
-            <Show when={LANE_ICONS[props.lane as BoardTaskLane]}>
-              {(icon) => <Icon name={icon()} size="sm" />}
-            </Show>
+            <Show when={laneIcon(props.lane)}>{(icon) => <Icon name={icon()} size="sm" />}</Show>
           }
         >
           <span
@@ -1688,8 +1953,10 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
         <Show when={attention()}>
           {(cue) => (
             <>
-              <span class="board-lanes__cue board-lanes__cue--danger">
-                <Icon name="alert" size="sm" />
+              <span
+                class={`board-lanes__cue board-lanes__cue--${cue().kind === "paused" ? "warning" : "danger"}`}
+              >
+                <Icon name={cue().kind === "paused" ? "pause" : "alert"} size="sm" />
                 <span>{cue().text}</span>
               </span>
               <Show
@@ -1968,18 +2235,40 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
           when={filtered()}
           fallback={
             <Show when={props.onCreateTask || props.onLoadArchived}>
-              <div class="board-lanes__empty-actions">
-                <Show when={props.onLoadArchived}>
-                  <Button variant="quiet" onClick={() => setShowArchived(true)}>
-                    {t("boards.lane.viewArchived")}
-                  </Button>
-                </Show>
-                <Show when={props.onCreateTask}>
-                  <Button variant="primary" onClick={() => props.onCreateTask?.()}>
-                    {t("boards.newTask")}
-                  </Button>
-                </Show>
-              </div>
+              <Show
+                when={groupReading()}
+                fallback={
+                  <div class="board-lanes__empty-actions">
+                    <Show when={props.onLoadArchived}>
+                      <Button variant="quiet" onClick={() => openArchived()}>
+                        {t("boards.lane.viewArchived")}
+                      </Button>
+                    </Show>
+                    <Show when={props.onCreateTask}>
+                      <Button variant="primary" onClick={() => props.onCreateTask?.()}>
+                        {t("boards.newTask")}
+                      </Button>
+                    </Show>
+                  </div>
+                }
+              >
+                <div class="board-lanes__empty-actions board-lanes__empty-actions--group">
+                  <Show when={props.onCreateTask}>
+                    <Button variant="primary" onClick={() => props.onCreateTask?.()}>
+                      {t("boards.newTask")}
+                    </Button>
+                  </Show>
+                  <Show when={props.onLoadArchived}>
+                    <button
+                      type="button"
+                      class="board-lanes__archive-link board-lanes__empty-archive"
+                      onClick={(event) => openArchived(event.currentTarget, "empty-archive")}
+                    >
+                      {t("boards.lane.viewArchived")}
+                    </button>
+                  </Show>
+                </div>
+              </Show>
             </Show>
           }
         >
@@ -1995,7 +2284,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     <section class="board-lanes__archived" aria-label={t("boards.lane.archived")}>
       <div class="board-lanes__archived-head">
         <h2>{t("boards.lane.archived")}</h2>
-        <Button variant="quiet" size="sm" onClick={() => setShowArchived(false)}>
+        <Button variant="quiet" size="sm" onClick={() => closeArchived()}>
           {t("boards.lane.backToTasks")}
         </Button>
       </div>
@@ -2005,7 +2294,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
             tone="error"
             class="board-lanes__banner"
             retryLabel={t("group.threads.retry")}
-            onRetry={() => void props.onLoadArchived?.(true)}
+            onRetry={() => void retryArchived()}
           >
             {said()}
           </Banner>
@@ -2023,19 +2312,19 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
       </Show>
       <Show when={archivedList().length > 0}>
         <ul class="board-lanes__archived-list">
-          <For each={archivedList()}>
+          <For each={archivedList()} keyed={(row) => (groupReading() ? row.task : row)}>
             {(task) => (
               <li class="board-lanes__archived-row">
                 <button
                   type="button"
                   class="board-lanes__archived-open"
-                  data-archived-task={task.task}
-                  onClick={() => props.onOpen(task)}
+                  data-archived-task={task().task}
+                  onClick={() => props.onOpen(task())}
                 >
-                  <span class="board-lanes__archived-name">{titleOf(task)}</span>
+                  <span class="board-lanes__archived-name">{titleOf(task())}</span>
                   <span class="board-lanes__archived-meta">
-                    <span class="board-lanes__archived-state">{archivedStateLabel(task)}</span>
-                    <Show when={task.archived_at}>
+                    <span class="board-lanes__archived-state">{archivedStateLabel(task())}</span>
+                    <Show when={task().archived_at}>
                       {(at) => (
                         <time datetime={at()}>
                           {t("boards.lane.archivedOn", { date: dateTimeLabel(at()) })}
@@ -2045,14 +2334,16 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                   </span>
                 </button>
                 <Show
-                  when={permissionsFor(task)?.canUnarchive === true && props.commands !== undefined}
+                  when={
+                    permissionsFor(task())?.canUnarchive === true && props.commands !== undefined
+                  }
                 >
                   <Button
                     variant="quiet"
                     size="sm"
                     loading={archiveBusy()}
                     disabled={archiveBusy()}
-                    onClick={() => void restoreArchived(task)}
+                    onClick={() => void restoreArchived(task())}
                   >
                     {t("boards.lane.restore")}
                   </Button>
@@ -2067,7 +2358,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
 
   return (
     <section
-      class={`board-lanes${sparse() ? " board-lanes--sparse" : ""}${groupReading() ? " board-lanes--group-reading" : ""}`}
+      class={`board-lanes${sparse() ? " board-lanes--sparse" : ""}${groupReading() ? " board-lanes--group-reading" : ""}${blankBoard() && !showArchived() ? " board-lanes--empty" : ""}`}
       ref={root}
       tabindex="-1"
       aria-label={t("boards.tab.tasks")}
@@ -2088,17 +2379,45 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
         <div class="board-lanes__reading">
           <Show when={!showArchived()} fallback={archivedView()}>
             <Show when={groupReading() && !stacked()}>
-              <div class="board-lanes__bar" data-group-bar>
-                <span class="board-lanes__bar-title">
-                  <span class="board-lanes__bar-label">{t("group.reading.tasks")}</span>
-                  <span class="board-lanes__count">
-                    {visible().filter((task) => readingLane(task) !== "canceled").length}
+              <Show when={!blankBoard()}>
+                <div class="board-lanes__bar" data-group-bar>
+                  <span class="board-lanes__bar-title">
+                    <span class="board-lanes__bar-label">{t("group.reading.tasks")}</span>
+                    <span class="board-lanes__count">
+                      {visible().filter((task) => readingLane(task) !== "canceled").length}
+                    </span>
                   </span>
-                </span>
-                <Show when={props.barActions}>
-                  <div class="board-lanes__actions">{props.barActions}</div>
-                </Show>
-              </div>
+                  <div class="board-lanes__actions">
+                    <Show when={jumpable()}>
+                      <button
+                        type="button"
+                        class="board-lanes__jump-control"
+                        aria-haspopup="menu"
+                        aria-expanded={jumpOpen() ? "true" : "false"}
+                        aria-label={t("group.reading.jump")}
+                        onClick={(event) => {
+                          setJumpAnchor(event.currentTarget);
+                          setJumpOpen((open) => !open);
+                        }}
+                      >
+                        <Icon name="columns" size="sm" />
+                        <span>{t("group.reading.jump")}</span>
+                        <Icon name="chevron-down" size="sm" />
+                      </button>
+                    </Show>
+                    <Show when={archiveFallbackVisible()}>
+                      <button
+                        type="button"
+                        class="board-lanes__archive-link"
+                        onClick={(event) => openArchived(event.currentTarget, "archive-link")}
+                      >
+                        {t("boards.lane.viewArchived")}
+                      </button>
+                    </Show>
+                    {props.barActions}
+                  </div>
+                </div>
+              </Show>
             </Show>
             <Show when={currentBarVisible()}>
               <div
@@ -2108,15 +2427,21 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                 <Show
                   when={currentLane()}
                   fallback={
-                    <span class="board-lanes__lane-heading board-lanes__current-label">
-                      <span class="sr-only">
-                        {staticBarLabel()} {staticBarCount()}
+                    <Show
+                      when={
+                        !(groupReading() && onlyCanceled() && props.onLoadArchived !== undefined)
+                      }
+                    >
+                      <span class="board-lanes__lane-heading board-lanes__current-label">
+                        <span class="sr-only">
+                          {staticBarLabel()} {staticBarCount()}
+                        </span>
+                        <span class="board-lanes__current-visual" aria-hidden="true">
+                          <span>{staticBarLabel()}</span>
+                          <span class="board-lanes__count">{staticBarCount()}</span>
+                        </span>
                       </span>
-                      <span class="board-lanes__current-visual" aria-hidden="true">
-                        <span>{staticBarLabel()}</span>
-                        <span class="board-lanes__count">{staticBarCount()}</span>
-                      </span>
-                    </span>
+                    </Show>
                   }
                 >
                   {(lane) => (
@@ -2165,14 +2490,25 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                     </Show>
                   )}
                 </Show>
-                <Show when={groupReading() && props.barActions}>
-                  <div class="board-lanes__actions">{props.barActions}</div>
+                <Show when={groupReading() && (props.barActions || archiveFallbackVisible())}>
+                  <div class="board-lanes__actions">
+                    <Show when={archiveFallbackVisible()}>
+                      <button
+                        type="button"
+                        class="board-lanes__archive-link"
+                        onClick={(event) => openArchived(event.currentTarget, "archive-link")}
+                      >
+                        {t("boards.lane.viewArchived")}
+                      </button>
+                    </Show>
+                    {props.barActions}
+                  </div>
                 </Show>
               </div>
             </Show>
-            <Show when={!showArchived() && props.onLoadArchived}>
+            <Show when={!groupReading() && !showArchived() && props.onLoadArchived}>
               <div class="board-lanes__archive-entry">
-                <Button variant="quiet" size="sm" onClick={() => setShowArchived(true)}>
+                <Button variant="quiet" size="sm" onClick={() => openArchived()}>
                   {t("boards.lane.viewArchived")}
                 </Button>
               </div>
@@ -2353,7 +2689,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                           >
                             <Show when={directTasks().length > 0}>
                               {heading("direct", "board-lane-direct")}
-                              <ul class="board-lanes__stack">
+                              <ul class="board-lanes__stack" data-reading-group="direct">
                                 <For each={directTasks()}>
                                   {(task) => (
                                     <li>
@@ -2367,7 +2703,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                               when={attentionRestTasks().length > 0 || directTasks().length === 0}
                             >
                               {heading("attention", "board-lane-attention")}
-                              <ul class="board-lanes__stack">
+                              <ul class="board-lanes__stack" data-reading-group="attention">
                                 <For each={attentionRestTasks()}>
                                   {(task) => (
                                     <li>
@@ -2393,6 +2729,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                   summary={
                     <>
                       <span>{t("boards.lane.canceled")}</span>
+                      {groupReading() ? " " : null}
                       <span class="board-lanes__count">{canceled().length}</span>
                     </>
                   }
@@ -2415,7 +2752,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
         </div>
       </Show>
 
-      <Show when={!showArchived() && currentBarVisible() && jumpable()}>
+      <Show when={!showArchived() && jumpable()}>
         <MenuPanel
           anchor={jumpAnchor()}
           open={jumpOpen()}
@@ -2433,7 +2770,12 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
           <For each={readingGroups()}>
             {(lane) => (
               <MenuItem
-                icon={lane === "direct" ? undefined : (LANE_ICONS[lane] ?? undefined)}
+                icon={
+                  lane === "direct"
+                    ? undefined
+                    : ((groupReading() ? GROUP_LANE_ICONS : LANE_ICONS)[lane as BoardTaskLane] ??
+                      undefined)
+                }
                 start={
                   lane === "direct" ? (
                     <span
@@ -2449,13 +2791,21 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                     : t(LANE_LABELS[lane as BoardTaskLane])
                 }
                 count={count(lane)}
-                ariaCurrent={currentLane() === lane ? "page" : undefined}
-                iconEnd={currentLane() === lane ? "check" : undefined}
+                ariaCurrent={stacked() && currentLane() === lane ? "page" : undefined}
+                iconEnd={stacked() && currentLane() === lane ? "check" : undefined}
                 data-lane-jump={lane}
                 onSelect={() => jumpTo(lane)}
               />
             )}
           </For>
+          <Show when={groupReading() && props.onLoadArchived}>
+            <MenuSeparator />
+            <MenuItem
+              icon="inbox"
+              label={t("boards.lane.viewArchived")}
+              onSelect={() => openArchived(jumpAnchor(), "jump")}
+            />
+          </Show>
         </MenuPanel>
       </Show>
       <Show when={menuTask()}>

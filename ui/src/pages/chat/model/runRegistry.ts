@@ -14,6 +14,8 @@ export interface RunRegistry {
   forgetExternalPageReads?(run: string): void;
   markExternalTaint?(run: string): void;
   reviewContextOf?(run: string): ApprovalReviewContext | undefined;
+  noteActing(run: string, acting: string | null | undefined): void;
+  actingOf(run: string): string | undefined;
   noteTaskBoundRun(run: string): void;
   isTaskBoundRun(run: string | null | undefined): boolean;
   isSubagent(run: string | null | undefined): boolean;
@@ -63,6 +65,7 @@ export function createRunRegistry(): RunRegistry {
   const messageChats = new Map<string, string>();
   const runBots = new Map<string, string>();
   const runOrigins = new Map<string, string>();
+  const runActors = new Map<string, string>();
   const runTitles = new Map<string, string>();
   const runReviewContexts = new Map<string, ApprovalReviewContext>();
   const pendingExternalPageReads = new Map<string, Set<string>>();
@@ -122,6 +125,11 @@ export function createRunRegistry(): RunRegistry {
       }
     },
     reviewContextOf: (run) => runReviewContexts.get(run),
+    noteActing: (run, acting) => {
+      if (typeof acting !== "string" || acting === "") return;
+      runActors.set(run, acting);
+    },
+    actingOf: (run) => runActors.get(run),
     noteTaskBoundRun: (run) => {
       taskBoundRuns.add(run);
     },
@@ -208,6 +216,7 @@ export function createRunRegistry(): RunRegistry {
       const hadRoot = rootRuns.delete(run);
       runBots.delete(run);
       runOrigins.delete(run);
+      runActors.delete(run);
       if (hadThread || hadRoot) bumpThreads();
     },
     forgetTitle: (run) => {
@@ -249,6 +258,7 @@ export function createRunRegistry(): RunRegistry {
           if (hadThread || hadRoot) removedThread = true;
           runBots.delete(run);
           runOrigins.delete(run);
+          runActors.delete(run);
         }
       }
       for (const [run, conversation] of runThreadChats) {
@@ -277,6 +287,7 @@ export function createRunRegistry(): RunRegistry {
       messageChats.clear();
       runBots.clear();
       runOrigins.clear();
+      runActors.clear();
       runTitles.clear();
       runReviewContexts.clear();
       pendingExternalPageReads.clear();

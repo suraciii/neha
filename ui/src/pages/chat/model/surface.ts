@@ -251,6 +251,8 @@ export interface ChatPageSurface {
     busy: Accessor<boolean>;
     activity: Accessor<RunActivity | null>;
     stopped: Accessor<RunActivity | null>;
+    threadStopped: ChatRuntime["threadStopped"];
+    retireThreadStoppedForBot: ChatRuntime["retireThreadStoppedForBot"];
     shown: Accessor<RunActivity | null>;
     activities: ChatRuntime["shownActivities"];
     waiting: Accessor<RunWait | null>;
@@ -438,6 +440,8 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       busy: runtime.busyChat,
       activity: runtime.activity,
       stopped: runtime.stoppedActivity,
+      threadStopped: runtime.threadStopped,
+      retireThreadStoppedForBot: runtime.retireThreadStoppedForBot,
       shown: runtime.shownActivity,
       activities: runtime.shownActivities,
       waiting: runtime.waitingOf,

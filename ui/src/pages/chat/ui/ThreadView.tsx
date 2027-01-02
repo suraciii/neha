@@ -482,7 +482,14 @@ export default function ThreadView(props: ThreadViewProps) {
   async function startBoundTask() {
     const task = boundTask();
     const permissions = boundTaskPermissions();
-    if (!task || !permissions?.canSetState || task.state !== "draft" || taskBusy()) return;
+    if (
+      !task ||
+      !permissions?.canSetState ||
+      (task.state !== "draft" && task.state !== "paused") ||
+      taskBusy()
+    ) {
+      return;
+    }
     const plan = planPlainGroupReady(props.group, task, view.team.bots() ?? []);
     if (plan.kind === "no_assignee") {
       setTaskActionError(t("task.create.noAssignee"));
@@ -512,7 +519,7 @@ export default function ThreadView(props: ThreadViewProps) {
       if (
         latest?.task !== task.task ||
         !latestPermissions?.canSetState ||
-        latest.state !== "draft"
+        (latest.state !== "draft" && latest.state !== "paused")
       ) {
         if (updatedAssignee && !disposed && currentVisit === visitGeneration) {
           props.onTaskChanged();
@@ -1660,7 +1667,7 @@ export default function ThreadView(props: ThreadViewProps) {
         return view.chrome.onRetired;
       },
       get stopped() {
-        return null;
+        return view.session.threadStopped?.(props.group.id, props.thread) ?? null;
       },
       get thread() {
         return props.thread;
@@ -1718,6 +1725,16 @@ export default function ThreadView(props: ThreadViewProps) {
       if (outcome !== "failed" && wasArchived) {
         setLocalArchived(false);
         props.onTaskChanged();
+      }
+      if (outcome !== "failed") {
+        const targets = route?.allBots
+          ? props.group.members.flatMap((member) =>
+              member.member.kind === "bot" ? [member.member.id] : [],
+            )
+          : (route?.mentions ?? []);
+        for (const bot of targets) {
+          view.session.retireThreadStoppedForBot?.(props.group.id, thread, bot);
+        }
       }
       if (outcome !== "failed" && !disposed) await load(thread);
       return outcome;
@@ -2268,7 +2285,7 @@ export default function ThreadView(props: ThreadViewProps) {
       stopping: () => workStop.stopping(),
       onStop: () => void workStop.stop(),
       activity: () => null,
-      stopped: () => null,
+      stopped: () => view.session.threadStopped?.(props.group.id, props.thread) ?? null,
       focus: () => null,
       waiting: () => null,
       waitingRun: () => null,

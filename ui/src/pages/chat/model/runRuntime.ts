@@ -99,7 +99,10 @@ export interface RunDeps {
   activeId(): string | null;
   activeConversation(): Conversation | null;
   accountId(): string | null;
-  registry: Pick<RunRegistry, "chatOf" | "botOf" | "isSeeded" | "unseed">;
+  registry: Pick<
+    RunRegistry,
+    "chatOf" | "botOf" | "threadOf" | "isSeeded" | "unseed" | "isRootRun"
+  >;
   isSubagentRun(run: string | null | undefined): boolean;
   forgetSubagentRun(run: string): void;
   planOf(run: string): PlanEntry[];
@@ -131,6 +134,8 @@ export interface RunDeps {
   windowPreviewRevision?: (run: string) => number;
   setActivity: Setter<RunActivity | null>;
   setStoppedActivity: Setter<RunActivity | null>;
+  noteThreadStopped(run: string, activity: RunActivity): void;
+  retireThreadStopped(run: string, threadId?: string | null): void;
   activity(): RunActivity | null;
   stoppedActivity(): RunActivity | null;
   plans(): Record<string, PlanEntry[]>;
@@ -493,13 +498,23 @@ export function createRunRuntime(deps: RunDeps) {
     usage: Usage | null = null,
   ) {
     settledRuns.add(run);
+    const chat = deps.activeConversation();
+    const groupRun = chat !== null && isGroup(chat);
+    // A Group root Run leaves its stopped row in the Group's main stream as
+    // well as its Thread; a Group Thread Run stays on its own Thread.
+    const rootRun = groupRun && deps.registry.isRootRun(run);
     // Another Run that finished on its own retires the stopped row an earlier
     // Run left behind: the reader is now at the newer end (or its reply). A
     // stopped Run's own end, and a Stop that lands while its queued successor
     // is followed, keep theirs.
     const stopped = deps.stoppedActivity();
-    if (!outcome.stopped && stopped !== null && stopped.run !== run) {
+    if ((!groupRun || rootRun) && !outcome.stopped && stopped !== null && stopped.run !== run) {
       deps.setStoppedActivity(null);
+    }
+    if (groupRun && !outcome.stopped) {
+      const finishing =
+        deps.activity()?.run === run ? deps.activity() : deps.groupActivities()[run];
+      deps.retireThreadStopped(run, finishing?.threadId ?? null);
     }
     const wasFollowing = isFollowing(run);
     if (wasFollowing) {
@@ -507,7 +522,11 @@ export function createRunRuntime(deps: RunDeps) {
       // The Run the page expected is over, so it expects none.
       expectRun(null);
     }
-    const chat = deps.activeConversation();
+    const stoppedSource = groupRun
+      ? deps.activity()?.run === run
+        ? deps.activity()
+        : (deps.groupActivities()[run] ?? deps.activity())
+      : null;
     endRun(chat?.id, run, outcome);
     forgetRunAttention(deps.setChatState, run);
     // The plan belongs to the Run and goes with it. A failed card keeps the copy
@@ -553,7 +572,15 @@ export function createRunRuntime(deps: RunDeps) {
       );
     } else if (outcome.stopped) {
       if (!yieldedRuns.delete(run)) {
-        deps.setStoppedActivity(attachState(stopActivity(current, run, plan, usage)));
+        if (groupRun) {
+          if (outcome.userStopped) {
+            const row = attachState(stopActivity(stoppedSource, run, plan, usage));
+            deps.noteThreadStopped(run, row);
+            if (rootRun) deps.setStoppedActivity(row);
+          }
+        } else {
+          deps.setStoppedActivity(attachState(stopActivity(current, run, plan, usage)));
+        }
       }
       deps.setActivity(null);
     } else {
@@ -785,6 +812,13 @@ export function createRunRuntime(deps: RunDeps) {
       const restored: RunActivity = {
         run: view.id,
         bot: view.bot,
+        ...(stopped
+          ? {
+              acting:
+                mine?.acting ??
+                (typeof view.acting === "string" && view.acting !== "" ? view.acting : null),
+            }
+          : {}),
         step: steps.reduce((highest, step) => Math.max(highest, step.index), mine?.step ?? 0),
         actions: merged,
         ...(webActivities.length > 0
@@ -808,8 +842,10 @@ export function createRunRuntime(deps: RunDeps) {
       if (!stamped.startedAt && startFallback) return { ...stamped, startedAt: startFallback };
       return stamped;
     };
-    if (stopped) deps.setStoppedActivity(restore(null));
-    else {
+    const groupRun = deps.registry.threadOf(view.id) !== undefined;
+    if (stopped) {
+      if (!groupRun || deps.registry.isRootRun(view.id)) deps.setStoppedActivity(restore(null));
+    } else {
       deps.setActivity(restore);
       deps.updateGroupActivity(view.id, (current) => restore(current));
     }
@@ -826,13 +862,11 @@ export function createRunRuntime(deps: RunDeps) {
       forgetRunAttention(deps.setChatState, run);
       return;
     }
+    const groupRun = deps.registry.threadOf(run) !== undefined;
+    const rootRun = groupRun && deps.registry.isRootRun(run);
     const previous = deps.groupActivities()[run] ?? null;
     endRun(chat, run, outcome);
     forgetRunAttention(deps.setChatState, run);
-    // A Chat on screen keeps a stopped Run's quiet row even when the page
-    // follows a newer queued Run: a stop's end may arrive after the send's
-    // answer, and the end is the only trace of the work.
-    if (deps.activeId() !== chat) return;
     if (outcome.stopped) {
       if (yieldedRuns.delete(run)) return;
       const source =
@@ -840,9 +874,23 @@ export function createRunRuntime(deps: RunDeps) {
           ? deps.activity()
           : (previous ??
             (deps.stoppedActivity()?.run === run ? deps.stoppedActivity() : deps.activity()));
+      if (groupRun) {
+        if (outcome.userStopped) {
+          const row = attachState(stopActivity(source, run, deps.planOf(run), usage));
+          deps.noteThreadStopped(run, row);
+          if (rootRun && deps.activeId() === chat) deps.setStoppedActivity(row);
+        }
+        return;
+      }
+      if (deps.activeId() !== chat) return;
       deps.setStoppedActivity(attachState(stopActivity(source, run, deps.planOf(run), usage)));
       return;
     }
+    if (groupRun) deps.retireThreadStopped(run, previous?.threadId ?? null);
+    // A Chat on screen keeps a stopped Run's quiet row even when the page
+    // follows a newer queued Run: a stop's end may arrive after the send's
+    // answer, and the end is the only trace of the work.
+    if (deps.activeId() !== chat) return;
     yieldedRuns.delete(run);
     // A failure stays in the header and as one line in the stream, but only
     // once nothing else holds the Chat: a sibling Run that still works
@@ -932,7 +980,11 @@ export function createRunRuntime(deps: RunDeps) {
       // the non-followed path, while the card that holds its work is still
       // here, so the stopped row keeps what it did.
       if (isFollowing(run)) {
-        finishFollowing(run, { failed: false, stopped: true, error: null }, usage);
+        finishFollowing(
+          run,
+          { failed: false, stopped: true, userStopped: true, error: null },
+          usage,
+        );
       } else {
         settledRuns.add(run);
         settleChat(
@@ -941,6 +993,7 @@ export function createRunRuntime(deps: RunDeps) {
           {
             failed: false,
             stopped: true,
+            userStopped: true,
             error: null,
           },
           usage,

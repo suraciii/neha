@@ -3864,6 +3864,14 @@ error: string | null,
  */
 error_code?: string | null,
 /**
+ * Why the Run was stopped, when a User stopped it.
+ *
+ * `None` for every other end and for a record written before the field
+ * existed. A reader must not infer a User Stop from `status: cancelled`
+ * alone: queue yields, claim cascades, and deletions also cancel Runs.
+ */
+stop_cause?: RunStopCause | null,
+/**
  * Whether the Run read text it did not write (the aggregate level).
  *
  * `true` covers both its own Computer's shell, file, screen, and Computer
@@ -4222,6 +4230,15 @@ skipped?: Array<SkippedCall>,
  * after a finished Run releases its reply history.
  */
 web_activities?: Array<WebActivityRecord>, };
+
+/**
+ * Why a Run was stopped before it answered or failed.
+ *
+ * A User Stop is a deliberate end of a Run by a User. Other cancellations
+ * (queue yield, a Task or archive cascade, a deleted Bot) are not User Stops
+ * and leave the cause absent.
+ */
+export type RunStopCause = "user_stop";
 
 /**
  * Why a run stood aside.
@@ -4916,7 +4933,7 @@ external_taint?: boolean, };
 /**
  * One Task's lifecycle state.
  */
-export type TaskState = "draft" | "waiting" | "ready" | "claimed" | "in_progress" | "blocked" | "completed" | "failed" | "canceled";
+export type TaskState = "draft" | "waiting" | "ready" | "claimed" | "in_progress" | "blocked" | "paused" | "completed" | "failed" | "canceled";
 
 /**
  * The data of `neha.task.state_changed`.

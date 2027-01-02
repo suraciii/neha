@@ -8175,6 +8175,13 @@ fn task_context_covers_five_states_and_appends_without_mutating_prefix() {
     assert!(blocked_plain.contains("`blocked` (needs attention)."));
     assert!(!blocked_plain.contains("Reason:"));
 
+    let paused = format_task_context(&make_task(TaskState::Paused, Some("Paused work")))
+        .expect("paused task");
+    assert!(paused.contains("`paused` because the User stopped its Run"));
+    assert!(paused.contains(&format!(
+        "task_set_state(task=\"{task_id}\", state=\"in_progress\")"
+    )));
+
     let completed = format_task_context(&make_task(TaskState::Completed, Some("Done")))
         .expect("completed task");
     assert!(completed.contains(&format!("Task \"Done\" ({task_id}) is `completed`.")));
@@ -8289,6 +8296,10 @@ fn task_reminder_state_fires_at_interval_skips_when_updated_and_reanchors_on_com
     untitled.title = None;
     let untitled_reminder = format_task_reminder(&untitled).expect("untitled task reminder");
     assert!(untitled_reminder.contains("Set a short outcome-based `title` via `task_set_state`."));
+    let paused_reminder =
+        format_task_reminder(&make_task(TaskState::Paused, 21)).expect("paused task reminder");
+    assert!(paused_reminder.contains("`paused` because the User stopped its Run"));
+    assert!(paused_reminder.contains("state=\"in_progress\""));
 
     // Advancing changed_seq before the next check suppresses redundant reminders.
     for _ in 0..3 {
@@ -9154,4 +9165,32 @@ fn replyless_prior_traces_stay_before_a_current_turn_that_predates_their_end() {
     assert_eq!(history[4].tool_calls[0].id, second_action.to_string());
     assert_eq!(history[5].content.as_deref(), Some("beta"));
     assert_eq!(history[6].content.as_deref(), Some("next"));
+}
+
+#[test]
+fn a_prior_trace_anchor_follows_the_reply_or_the_run_end() {
+    let (chat, bot, owner) = (Id::new(), Id::new(), Id::new());
+    let (prior_message, reply, replyless_message, current_message) =
+        (Id::new(), Id::new(), Id::new(), Id::new());
+    let with_reply = trace_run(chat, bot, owner, prior_message, 2, Some(reply), 4);
+    let replyless = trace_run(chat, bot, owner, replyless_message, 6, None, 8);
+    let current = trace_run(chat, bot, owner, current_message, 9, None, 9);
+    let snapshot = trace_snapshot(
+        &current,
+        vec![with_reply.clone(), replyless.clone()],
+        vec![
+            message_view(prior_message, chat, Author::User(owner), "first", 1),
+            message_view(reply, chat, Author::Bot(bot), "done", 3),
+            message_view(current_message, chat, Author::User(owner), "next", 7),
+        ],
+    );
+    assert_eq!(
+        prior_trace_anchor_seq(&PriorRunToolTrace { run: with_reply }, &snapshot),
+        Seq::from_i64(3).unwrap()
+    );
+    assert_eq!(
+        prior_trace_anchor_seq(&PriorRunToolTrace { run: replyless }, &snapshot),
+        Seq::from_i64(8).unwrap(),
+        "a replyless Run anchors when it finished"
+    );
 }

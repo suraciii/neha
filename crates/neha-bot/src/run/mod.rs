@@ -92,7 +92,7 @@ pub use journal::{ComputerMcpSource, ExposedMcpTool};
 pub use journal::{
     MAX_TOOL_NAME_BYTES, deliveries_in_thread, mcp_call_identity_matches, plan_credential_request,
 };
-pub use journal::{finish_run, finish_run_with_code};
+pub use journal::{finish_run, finish_run_with_code, finish_stopped_run};
 #[cfg(any(test, feature = "test-support"))]
 pub use lifecycle::fail_queued_run;
 #[cfg(any(test, feature = "test-support"))]
@@ -127,7 +127,10 @@ pub use prompt::{
 pub use prompt::{
     HostedComputerAvailability, PromptCapabilities, WebSearchUnavailable, prompt_capabilities,
 };
-pub use prompt::{PriorRunToolTrace, insert_prior_tool_traces, load_prior_tool_traces};
+pub use prompt::{
+    PRIOR_UNKNOWN_ACTION_NOTE, PriorRunToolTrace, insert_prior_tool_traces,
+    load_post_run_tool_traces, load_prior_tool_traces, prior_trace_anchor_seq,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use prompt::{
     build_history, compaction_span, compaction_span_from_snapshot, history_messages,
@@ -143,10 +146,9 @@ pub use recovery::{
     RESTART_SKIPPED_CALL_TEXT, RESTART_UNKNOWN_TIER1_MARKER, RESTART_UNKNOWN_TIER2_MARKER,
     RecoveryInput, RestartStepClosure, a_write_can_be_verified, is_restart_recovered_unknown,
     plan_restart_step_closure, prepare_recovery_snapshot,
-    prepare_recovery_snapshot_with_memory_cutoff,
-    prepare_recovery_snapshot_with_memory_cutoff_and_trace, prepare_recovery_snapshot_with_trace,
-    prepare_resume as plan_resume, prepare_resume_with as plan_resume_with,
-    restart_recovered_counts, restart_unknown_tier1_output, restart_unknown_tier2_output,
+    prepare_recovery_snapshot_with_memory_cutoff, prepare_resume as plan_resume,
+    prepare_resume_with as plan_resume_with, restart_recovered_counts,
+    restart_unknown_tier1_output, restart_unknown_tier2_output,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use recovery::{
