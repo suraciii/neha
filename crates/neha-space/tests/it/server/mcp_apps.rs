@@ -429,13 +429,22 @@ async fn an_mcp_app_tool_records_its_card_and_html() {
         let history = last["messages"].as_array().unwrap();
         assert_eq!(
             history.len(),
-            4,
-            "only the system prompt and the spoken Messages reach the Model: {history:?}"
+            6,
+            "the later run replays the prior tool trace and spoken Messages: {history:?}"
         );
         assert_eq!(history[0]["role"], "system");
         assert_eq!(history[1]["content"], "search");
-        assert_eq!(history[2]["content"], "done");
-        let last_user = history[3]["content"].as_str().unwrap();
+        assert_eq!(history[2]["role"], "assistant");
+        assert_eq!(history[2]["tool_calls"][0]["function"]["name"], "search");
+        assert_eq!(history[3]["role"], "tool");
+        assert!(
+            history[3]["content"]
+                .as_str()
+                .is_some_and(|content| content.contains("the answer is [redacted] and [redacted]")),
+            "the prior tool result reaches the Model: {history:?}"
+        );
+        assert_eq!(history[4]["content"], "done");
+        let last_user = history[5]["content"].as_str().unwrap();
         assert!(
             last_user == "hello again" || last_user.starts_with("hello again\n\n[Current date: "),
             "current trigger message reaches the Model: {last_user}"
@@ -444,9 +453,14 @@ async fn an_mcp_app_tool_records_its_card_and_html() {
             history
                 .iter()
                 .filter(|message| message["role"] == "assistant")
-                .all(|message| message["content"]
-                    .as_str()
-                    .is_some_and(|content| !content.is_empty())),
+                .all(|message| {
+                    message["content"]
+                        .as_str()
+                        .is_some_and(|content| !content.is_empty())
+                        || message["tool_calls"]
+                            .as_array()
+                            .is_some_and(|calls| !calls.is_empty())
+                }),
             "no empty assistant turn is sent"
         );
     }

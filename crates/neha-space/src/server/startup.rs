@@ -3834,11 +3834,6 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
             &commands::McpCatalog::default(),
             &std::collections::HashMap::new(),
             &allowed_origins,
-            neha_bot::ports::BotFlagsPort::is_enabled(
-                plane,
-                neha::flags::FeatureFlag::BotConversationContinuity,
-                run.acting,
-            ),
         )
         .await;
         match plan {
