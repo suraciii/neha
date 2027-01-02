@@ -23,6 +23,23 @@ export function createNarrowViewport(query = NARROW_QUERY) {
   return createMediaQuery(query);
 }
 
+// A mouse-driven desktop reports a fine, hovering primary pointer. Touch and
+// coarse pointers render read-only rows instead of compact buttons. jsdom has
+// no matchMedia, so tests default to fine-pointer desktop like the viewport.
+export const FINE_POINTER_QUERY = "(pointer: fine) and (hover: hover)";
+
+export function createFinePointer(query = FINE_POINTER_QUERY) {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return () => true;
+  }
+  const media = window.matchMedia(query);
+  const [matches, setMatches] = createSignal(media.matches);
+  const onChange = () => setMatches(media.matches);
+  media.addEventListener("change", onChange);
+  onCleanup(() => media.removeEventListener("change", onChange));
+  return matches;
+}
+
 // Keeps the app as tall as the part of the window a phone actually shows.
 //
 // A phone keyboard shrinks `visualViewport` without changing the layout

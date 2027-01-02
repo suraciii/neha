@@ -110,10 +110,12 @@ pub use prompt::load_prerequisite_evidence;
 pub use prompt::memory_prompt_for_entries;
 pub use prompt::prompt_for_with_previews_and_memories;
 pub use prompt::prompt_for_with_previews_and_memories_and_capabilities;
+pub use prompt::retain_channel_plain_text_tools;
 pub use prompt::run_tools_and_skills;
 pub use prompt::run_tools_and_skills_with_budget;
 pub use prompt::screen_tools_visible;
 pub use prompt::snapshot_message_text;
+pub use prompt::task_status_visible_for_run;
 pub use prompt::{
     HistoryCursor, HistoryMemoryWindow, INTERRUPTED_HANDOFF_PREFIX, InterruptedRunContext,
     MAX_REFERENCED_THREADS, STOPPED_RUN_MESSAGE_NOTE, append_background_processes,

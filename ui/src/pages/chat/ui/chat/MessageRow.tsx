@@ -1308,6 +1308,11 @@ export default function MessageRow(props: {
             groupTouch() ? " chat__turn--touch" : ""
           }${continuation() ? " chat__turn--continued" : ""}`}
           data-message={message.id}
+          data-run-reply={
+            message.author.kind === "bot"
+              ? (message.run ?? message.run_summary?.run ?? undefined)
+              : undefined
+          }
           data-hold={groupHold() ? "true" : undefined}
           data-wait-card={showSummon() ? `summon:${summon()?.summon}` : undefined}
           tabindex={-1}

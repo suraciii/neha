@@ -27,7 +27,7 @@ use crate::ports::BotBlobPort;
 
 #[test]
 fn the_file_prompt_leads_with_inline_images_and_read_tools() {
-    let file_skill = file_skill_prompt(true);
+    let file_skill = file_skill_prompt(true, false);
     let images = file_skill
         .find("[inline image attached]")
         .expect("the File prompt names the inline marker");
@@ -127,7 +127,7 @@ fn the_run_locale_reaches_the_prompt_without_echoing_a_raw_tag() {
 #[test]
 fn presentation_guidance_is_static_and_scoped_to_main_runs() {
     let hosted = prompt(&fixture(false, false));
-    let hosted_section = presentation_prompt(false, false);
+    let hosted_section = presentation_prompt(false, false, false);
     assert!(
         hosted.contains(&hosted_section),
         "hosted main prompt includes Card, Mermaid, Vega-Lite, and Page presentation guidance"
@@ -136,7 +136,7 @@ fn presentation_guidance_is_static_and_scoped_to_main_runs() {
         !hosted.contains("present_widget") && !hosted.contains("visual-page"),
         "default prompt omits interactive widget guidance while the lab is disabled: {hosted}"
     );
-    let hosted_with_widgets = presentation_prompt(false, true);
+    let hosted_with_widgets = presentation_prompt(false, true, false);
     assert!(
         hosted_with_widgets.contains("`neha:doc` `visual-page`")
             && hosted_with_widgets.contains("`present_widget`"),
@@ -166,6 +166,18 @@ fn presentation_guidance_is_static_and_scoped_to_main_runs() {
         "presentation guidance requires calling `present_card` and forbids literal [Card] prose: {hosted}"
     );
     assert!(
+        !hosted.contains("present_task_status"),
+        "present_task_status guidance is omitted while the tool is not offered: {hosted}"
+    );
+    let with_task_status = presentation_prompt(false, false, true);
+    assert!(
+        with_task_status.contains("Use `present_task_status`")
+            && with_task_status.contains("`detail` for 2+ facts or failure on any readable Task")
+            && with_task_status.contains("prefer `ask_user` for one choice")
+            && !with_task_status.contains("bound Task Thread"),
+        "task-status guidance follows #1914 when the tool is offered: {with_task_status}"
+    );
+    assert!(
         hosted.find(&hosted_section) < hosted.find("Tool labels:"),
         "presentation guidance stays ahead of locale-varying tool labels"
     );
@@ -183,7 +195,7 @@ fn presentation_guidance_is_static_and_scoped_to_main_runs() {
     });
     let ssh_prompt = prompt(&ssh);
     assert!(
-        ssh_prompt.contains(&presentation_prompt(true, false)),
+        ssh_prompt.contains(&presentation_prompt(true, false, false)),
         "SSH main prompt includes Card, Mermaid, and Vega-Lite guidance without CLI-only commands"
     );
     assert!(
@@ -532,6 +544,298 @@ fn the_skill_authoring_reference_follows_the_owners_private_chat() {
     ] {
         assert!(!refs(hidden).contains(&"skill-authoring"));
     }
+}
+
+/// Returns every guide reference name a prompt mentions as `reference \`name\``
+/// or `` `neha:doc` `name` ``, including comma/`or`/`and` continuations.
+fn prompt_reference_names(prompt: &str) -> Vec<String> {
+    fn take_name(rest: &str) -> Option<(String, &str)> {
+        let end = rest.find('`')?;
+        Some((rest[..end].to_owned(), &rest[end + 1..]))
+    }
+
+    fn continuation(rest: &str) -> Option<&str> {
+        let trimmed = rest.trim_start_matches([' ', '\t']);
+        let after_separator = if let Some(after) = trimmed.strip_prefix(',') {
+            let after = after.trim_start_matches([' ', '\t']);
+            after
+                .strip_prefix("or ")
+                .or_else(|| after.strip_prefix("and "))
+                .unwrap_or(after)
+        } else {
+            trimmed
+                .strip_prefix("or ")
+                .or_else(|| trimmed.strip_prefix("and "))?
+        };
+        after_separator.strip_prefix('`')
+    }
+
+    fn collect(marker: &str, prompt: &str, names: &mut Vec<String>) {
+        let mut rest = prompt;
+        while let Some(at) = rest.find(marker) {
+            rest = &rest[at + marker.len()..];
+            while let Some((name, after)) = take_name(rest) {
+                names.push(name);
+                rest = after;
+                if let Some(next) = continuation(rest) {
+                    rest = next;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    let mut names = Vec::new();
+    collect("reference `", prompt, &mut names);
+    collect("`neha:doc` `", prompt, &mut names);
+    names
+}
+
+#[test]
+fn every_prompt_reference_names_a_real_guide_reference() {
+    let known: Vec<&str> = neha::guides::DOC
+        .references
+        .iter()
+        .map(|reference| reference.name)
+        .collect();
+    let check = |scene: &str, prompt: &str, guide: GuideScene| {
+        let mentions = prompt_reference_names(prompt);
+        let visible: Vec<&str> = visible_references(guide, &neha::guides::DOC)
+            .into_iter()
+            .map(|reference| reference.name)
+            .collect();
+        for name in &mentions {
+            assert!(
+                known.contains(&name.as_str()),
+                "{scene} names unknown neha:doc reference `{name}`: {prompt}"
+            );
+            assert!(
+                visible.contains(&name.as_str()),
+                "{scene} names `{name}` outside its guide scene {guide:?}: {prompt}"
+            );
+        }
+        for name in &known {
+            let variant = name.replace('-', "_");
+            if variant != *name {
+                let wrong = format!("`{variant}`");
+                assert!(
+                    !prompt.contains(&wrong),
+                    "{scene} uses the underscore variant {wrong}: {prompt}"
+                );
+            }
+        }
+        mentions
+    };
+
+    // 1. Owner 1:1 Chat advertises Skill authoring.
+    let mut owner_chat = fixture(false, false);
+    owner_chat
+        .state
+        .runs
+        .get_mut(&owner_chat.run)
+        .unwrap()
+        .origin_attended = true;
+    let owner_scene = guide_scene(
+        owner_chat.state.hot(),
+        owner_chat.bot,
+        owner_chat.owner,
+        Some(owner_chat.run),
+        Some(owner_chat.chat),
+        false,
+        false,
+        false,
+    );
+    let owner_prompt = prompt(&owner_chat);
+    let mentions = check("owner 1:1 Chat", &owner_prompt, owner_scene);
+    assert!(
+        mentions.iter().any(|name| name == "skill-authoring"),
+        "owner 1:1 Chat mentions skill-authoring: {owner_prompt}"
+    );
+
+    // 2. Group prompt mentions collaboration.
+    let group_fixture = fixture(true, false);
+    let group_scene = guide_scene(
+        group_fixture.state.hot(),
+        group_fixture.bot,
+        group_fixture.owner,
+        Some(group_fixture.run),
+        Some(group_fixture.chat),
+        false,
+        false,
+        false,
+    );
+    let group_prompt = prompt(&group_fixture);
+    let mentions = check("Group", &group_prompt, group_scene);
+    assert!(
+        mentions.iter().any(|name| name == "collaboration"),
+        "Group mentions collaboration: {group_prompt}"
+    );
+
+    // 3. Plain-text channel prompt.
+    let mut plaintext_fixture = fixture(false, false);
+    plaintext_fixture
+        .state
+        .runs
+        .get_mut(&plaintext_fixture.run)
+        .unwrap()
+        .origin_attended = true;
+    let plaintext_scene = guide_scene(
+        plaintext_fixture.state.hot(),
+        plaintext_fixture.bot,
+        plaintext_fixture.owner,
+        Some(plaintext_fixture.run),
+        Some(plaintext_fixture.chat),
+        false,
+        false,
+        false,
+    );
+    let plaintext = prompt_with_capabilities(
+        &plaintext_fixture,
+        PromptCapabilities {
+            channel_plain_text: true,
+            ..PromptCapabilities::default()
+        },
+    );
+    check("plain-text channel", &plaintext, plaintext_scene);
+
+    // 4. Subagent prompt.
+    let mut subagent_fixture = fixture(false, false);
+    subagent_fixture
+        .state
+        .runs
+        .get_mut(&subagent_fixture.run)
+        .unwrap()
+        .subagent = Some(Id::new());
+    let subagent_scene = guide_scene(
+        subagent_fixture.state.hot(),
+        subagent_fixture.bot,
+        subagent_fixture.owner,
+        Some(subagent_fixture.run),
+        Some(subagent_fixture.chat),
+        false,
+        false,
+        false,
+    );
+    let subagent_prompt = prompt(&subagent_fixture);
+    check("Subagent", &subagent_prompt, subagent_scene);
+
+    // 5. A Primary Bot with screen tools and widgets covers the remaining
+    // references: primary-bot, hosted-browser, computer-use, visual-page.
+    let mut rich = fixture(false, false);
+    rich.state.primary_bots.insert(rich.owner, rich.bot);
+    rich.state.runs.get_mut(&rich.run).unwrap().origin_attended = true;
+    let screens = crate::run::ScreenOffer {
+        hosted_images: true,
+        hosted_browser: true,
+        app_tools: true,
+        takeover: true,
+    };
+    let interactive_widgets = true;
+    let rich_state = neha_record::state::SharedState::from_state(rich.state.hot().clone());
+    let (_, skills) = run_tools_and_skills_with_budget(
+        &rich_state,
+        rich.bot,
+        rich.owner,
+        false,
+        false,
+        screens,
+        Some(rich.run),
+        Some(rich.chat),
+        None,
+        0,
+        interactive_widgets,
+    );
+    let rich_prompt = prompt_for_with_previews_and_memories_and_capabilities(
+        &rich_state,
+        "Scout",
+        rich.bot,
+        rich.chat,
+        rich.run,
+        rich.owner,
+        &skills,
+        "",
+        &[],
+        None,
+        &[],
+        PromptCapabilities {
+            screens,
+            interactive_widgets,
+            offers_task_status: true,
+            ..PromptCapabilities::default()
+        },
+    );
+    let rich_scene = guide_scene(
+        rich.state.hot(),
+        rich.bot,
+        rich.owner,
+        Some(rich.run),
+        Some(rich.chat),
+        screens.has_app_tools(),
+        screens.has_hosted_surface(),
+        interactive_widgets,
+    );
+    let mentions = check("rich Primary Bot", &rich_prompt, rich_scene);
+    for expected in [
+        "primary-bot",
+        "hosted-browser",
+        "computer-use",
+        "visual-page",
+    ] {
+        assert!(
+            mentions.iter().any(|name| name == expected),
+            "rich Primary Bot mentions {expected}: {rich_prompt}"
+        );
+    }
+}
+
+#[test]
+fn plain_text_prompt_never_advertises_rich_cards_and_task_status_follows_capability() {
+    let plaintext_fixture = fixture(false, false);
+    let plaintext = prompt_with_capabilities(
+        &plaintext_fixture,
+        PromptCapabilities {
+            channel_plain_text: true,
+            interactive_widgets: true,
+            ..PromptCapabilities::default()
+        },
+    );
+    assert!(plaintext.contains("skip `present_card`"));
+    assert!(
+        !plaintext.contains("use `present_card`")
+            && !plaintext.contains("`present_card` + `neha file put`"),
+        "plain-text prompt never recommends present_card: {plaintext}"
+    );
+    assert!(
+        plaintext.contains("(`neha file put` for confirmation images)"),
+        "plain-text prompt keeps the file upload example: {plaintext}"
+    );
+    assert!(
+        !plaintext.contains("Use `present_task_status`"),
+        "plain-text prompt never recommends present_task_status: {plaintext}"
+    );
+
+    // An ordinary 1:1 Bot with present_task_status filtered sees no mention.
+    let ordinary = prompt(&fixture(false, false));
+    assert!(
+        !ordinary.contains("present_task_status"),
+        "ordinary 1:1 prompt must not mention present_task_status: {ordinary}"
+    );
+
+    // Offering the tool adds the #1914 wording without the stale bound-Thread
+    // and archive/plain-Thread clauses.
+    let offered = prompt_with_capabilities(
+        &fixture(false, false),
+        PromptCapabilities {
+            offers_task_status: true,
+            ..PromptCapabilities::default()
+        },
+    );
+    assert!(offered.contains("Use `present_task_status`"));
+    assert!(offered.contains("`detail` for 2+ facts or failure on any readable Task"));
+    assert!(offered.contains("prefer `ask_user` for one choice"));
+    assert!(!offered.contains("bound Task Thread"));
+    assert!(!offered.contains("archives, plain Threads"));
 }
 
 #[test]
@@ -1155,7 +1459,37 @@ fn a_primary_bot_prompt_shows_the_neha_group_as_one_summary_line() {
     }
     // A non-Primary Bot has no group and pays no catalog tokens.
     let mut plain = fixture;
-    plain.state.primary_bots.clear();
+    let other_computer = Id::new();
+    apply(
+        &mut plain.state,
+        EventKind::ComputerCreated,
+        Author::User(plain.owner),
+        None,
+        json!({
+            "computer": other_computer,
+            "owner": plain.owner,
+            "kind": "hosted",
+            "workspace": "/tmp/other-workspace",
+            "sharing": "exclusive",
+        }),
+        8,
+    );
+    let other = Id::new();
+    apply(
+        &mut plain.state,
+        EventKind::BotCreated,
+        Author::User(plain.owner),
+        None,
+        json!({
+            "bot": other,
+            "owner": plain.owner,
+            "name": "Primary",
+            "computer": other_computer,
+            "chat": Id::new(),
+        }),
+        9,
+    );
+    plain.state.primary_bots.insert(plain.owner, other);
     let plain_state = neha_record::state::SharedState::from_state(plain.state.hot().clone());
     let plain_catalog = crate::run::journal::McpCatalog::default();
     assert_eq!(plain_catalog.prompt_catalog(), "");
@@ -3173,7 +3507,11 @@ fn hosted_computer_scope_prompt_guides_local_computer_without_leaking_present_ac
         .expect("Primary Bot on Hosted Computer receives scope guidance");
     assert!(primary.contains("isolated cloud workspace"));
     assert!(primary.contains("present_action"));
-    assert!(primary.contains("add: true"));
+    assert!(
+        primary.contains("load `present_action` from the `neha` group via `load_tools`")
+            && primary.contains(r#"{"kind":"settings","section":"computers","add":true}"#),
+        "Primary Bot learns to load present_action before calling it: {primary}"
+    );
 
     let ordinary = super::hosted_computer_scope_prompt(computer, false)
         .expect("ordinary Bot on Hosted Computer receives scope guidance");
@@ -3259,7 +3597,7 @@ fn a_hosted_worker_prompt_rides_main_and_subagent_prompts_before_the_token_rule(
         "a Subagent on a Worker also reads the guide before the token rule: {subagent}"
     );
     assert!(
-        prompt.contains(&file_skill_prompt(true)) && !prompt.contains("send File/Page."),
+        prompt.contains(&file_skill_prompt(true, false)) && !prompt.contains("send File/Page."),
         "the main prompt leaves delivery to file_skill_prompt: {prompt}"
     );
     assert!(
@@ -3509,7 +3847,8 @@ fn a_local_owners_prompt_names_the_managed_office_python_when_reported() {
         "the owner's Local prompt states the verified managed Python: {prompt}"
     );
     assert!(
-        !prompt.contains("deliver finished files") && prompt.contains(&file_skill_prompt(true)),
+        !prompt.contains("deliver finished files")
+            && prompt.contains(&file_skill_prompt(true, false)),
         "delivery stays with file_skill_prompt: {prompt}"
     );
     assert_eq!(
@@ -4022,7 +4361,7 @@ fn a_group_subagent_reads_the_canvas_but_cannot_edit_it() {
     group.state.runs.get_mut(&group.run).unwrap().subagent = Some(Id::new());
     let subagent = prompt(&group);
     assert!(
-        subagent.contains("use `canvas_read` for the Group's shared Markdown Canvas"),
+        subagent.contains("use `canvas_read` for the Group's Canvas"),
         "a Subagent reads the Canvas: {subagent}"
     );
     assert!(
@@ -4075,9 +4414,14 @@ fn a_group_run_reads_the_static_silence_rule() {
         addressed.contains("handoff_to_bot"),
         "the Group prompt names the Handoff tool: {addressed}"
     );
+    let handoff = neha_loop::tools::specs()
+        .into_iter()
+        .find(|spec| spec.name == neha_loop::tools::HANDOFF_TO_BOT)
+        .expect("the Handoff schema");
     assert!(
-        addressed.contains("task_create"),
-        "the Group prompt points parallel work at Board Tasks: {addressed}"
+        handoff.description.contains("task_create"),
+        "the Handoff schema points parallel work at Board Tasks: {}",
+        handoff.description
     );
     assert!(
         addressed.contains("reply with exactly `NO_REPLY`"),
@@ -5214,6 +5558,22 @@ fn file_and_vault_prompts_match_model_vision_and_offered_screen_tools() {
     assert!(hosted_full.contains("screen_act"));
     assert!(!hosted_full.contains("request_control"));
     assert!(!hosted_full.contains("app_act"));
+    assert!(
+        hosted_full.contains("`browser_act` `fill_secret`")
+            && hosted_full.contains("`screen_act` `type_secret`")
+            && hosted_full.contains("payment cards stay HTTPS-only")
+            && hosted_full
+                .contains("never use `screen_act` `type_secret` to bypass an HTTP refusal")
+            && hosted_full
+                .contains("batching a payment card's fields into one call where possible"),
+        "hosted Vault guidance keeps the blind-fill red lines: {hosted_full}"
+    );
+    assert!(
+        !hosted_full.contains("\"kind\": \"type_secret\"")
+            && !hosted_full.contains("naming the `target` control ref")
+            && !hosted_full.contains("`target`, `entry`, and optional `field`"),
+        "Vault guidance leaves tool argument shapes to the tool schemas: {hosted_full}"
+    );
 
     let hosted_plus_granted_local = build(PromptCapabilities {
         reads_images: true,
@@ -6069,6 +6429,7 @@ fn reply_style_accuracy_channel_and_ui_priority_respect_scope_isolation() {
             interactive_widgets: false,
             hosted_computer: HostedComputerAvailability::Available,
             memory_cutoff_seq: None,
+            offers_task_status: false,
         },
     );
     assert!(hosted_browser.contains("Reply style:"));
@@ -6082,7 +6443,7 @@ fn reply_style_accuracy_channel_and_ui_priority_respect_scope_isolation() {
         ),
         "accuracy guidance forbids guessing clock times or inferring them from older timestamps"
     );
-    assert!(hosted_browser.contains(&presentation_prompt(false, false)));
+    assert!(hosted_browser.contains(&presentation_prompt(false, false, false)));
     assert!(!hosted_browser.contains(CHANNEL_PLAIN_TEXT_PROMPT));
     assert!(hosted_browser.contains("Tool priority:"));
     assert!(hosted_browser.contains("`hosted-browser`"));
@@ -6111,6 +6472,7 @@ fn reply_style_accuracy_channel_and_ui_priority_respect_scope_isolation() {
             interactive_widgets: false,
             hosted_computer: HostedComputerAvailability::Available,
             memory_cutoff_seq: None,
+            offers_task_status: false,
         },
     );
     assert!(channel_prompt.contains(CHANNEL_PLAIN_TEXT_PROMPT));
@@ -8475,6 +8837,8 @@ fn first_turn_base_system_prompt_stays_within_budget_and_owns_vault_schema_once(
     // `request_credential`'s parameter rules from `crates/neha-loop/src/tools/vault.rs`.
     // Raised from 6,200 to 6,600 chars for the multi-field lookup Card
     // trigger and anti-repetition guidance in `presentation_prompt`.
+    // PR 1 measured 6,184 chars after removing duplicated prompt prose; the
+    // ceiling stays 6,600 for the upcoming card-style guidance.
     const FIRST_TURN_BASE_PROMPT_CHAR_CEILING: usize = 6_600;
 
     let base = fixture(false, false);
@@ -8496,6 +8860,8 @@ fn first_turn_base_system_prompt_stays_within_budget_and_owns_vault_schema_once(
     assert!(!text.contains("ephemeral_only"));
     assert!(!text.contains("one_time_code"));
     assert!(!text.contains("x-secret"));
+    assert!(!text.contains("\"kind\": \"type_secret\""));
+    assert!(!text.contains("naming the `target` control ref"));
     // Space management prompt steers away from broad `query: "neha"` truncation
     // and directs external-service/Plugin capability checks to `space_list_capabilities`.
     assert!(

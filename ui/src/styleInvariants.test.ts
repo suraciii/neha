@@ -301,8 +301,8 @@ function insetTokenFindings(entries: FlatRule[]): string[] {
   return findings;
 }
 
-function fixtureEntries(css: string): FlatRule[] {
-  const sheet: Sheet = parseSheet("fixture.css", css);
+function fixtureEntries(css: string, path = "fixture.css"): FlatRule[] {
+  const sheet: Sheet = parseSheet(path, css);
   return flatten(sheet);
 }
 
@@ -2680,6 +2680,15 @@ const TOUCH_FLOOR_EXCEPTIONS: readonly FloorException[] = [
     media: [""],
     reason: "24px direct-touch gesture strip, documented as not a control",
   },
+  {
+    path: "pages/chat/ui/ActivityCard.css",
+    selector: ".activity__row-btn",
+    prop: "min-height",
+    value: "var(--h-row-compact)",
+    media: [""],
+    reason:
+      "fine-pointer desktop inline process row; coarse/touch renders read-only .activity__row without a button",
+  },
 ];
 
 type ScopedDeclaration = { entry: FlatRule; declaration: Declaration };
@@ -2831,6 +2840,47 @@ function heightTokenFindings(entries: FlatRule[]): string[] {
       );
       if (exception) continue;
       findings.push(`${entry.path}: ${arms.join(", ")} ${declaration.prop}: ${declaration.value}`);
+    }
+  }
+  return findings;
+}
+
+// The compact read-only row token belongs only to the fine-pointer desktop
+// process-row button and its read-only coarse fallback row. Any other control
+// consuming it, including through an alias or fallback, would silently break
+// the touch floor, so the allowlist is exact and deliberately tiny.
+const COMPACT_ROW_CONTROLS = new Set([
+  "pages/chat/ui/ActivityCard.css\u0000.activity__row",
+  "pages/chat/ui/ActivityCard.css\u0000.activity__row-btn",
+]);
+
+function compactRowTokenFindings(entries: FlatRule[]): string[] {
+  const findings: string[] = [];
+  for (const entry of entries) {
+    for (const declaration of entry.declarations) {
+      if (!/\bvar\(\s*--h-row-compact\s*[,)]/.test(declaration.value)) continue;
+      for (const selector of entry.selectors) {
+        if (COMPACT_ROW_CONTROLS.has(`${entry.path}\u0000${selector}`)) continue;
+        findings.push(`${entry.path}: ${selector} ${declaration.prop}: ${declaration.value}`);
+      }
+    }
+  }
+  return findings;
+}
+
+function bareHoverFindings(entries: FlatRule[], path: string): string[] {
+  const findings: string[] = [];
+  for (const entry of entries) {
+    if (entry.path !== path) continue;
+    const hoverGated = entry.media.some((query) =>
+      query.split(",").every((branch) => {
+        const trimmed = branch.trim();
+        return !/^not\b/i.test(trimmed) && /\(hover\s*:\s*hover\)/.test(trimmed);
+      }),
+    );
+    if (hoverGated) continue;
+    for (const selector of entry.selectors) {
+      if (/:hover\b/.test(selector)) findings.push(`${entry.path}: ${selector}`);
     }
   }
   return findings;
@@ -3911,6 +3961,61 @@ describe("the stylesheet invariants", () => {
       "fixture.css: .check min-height: 40px",
       "fixture.css: .btn--cap max-height: 24px",
     ]);
+  });
+
+  it("keeps the compact row token on the fine-pointer process row button only", () => {
+    expect(compactRowTokenFindings(flat)).toEqual([]);
+    const fixture = fixtureEntries(
+      `
+        :root {
+          --compact-alias: var(--h-row-compact);
+        }
+        @layer primitives {
+          .btn { min-height: var(--h-row-compact, 28px); }
+          .input { height: calc(var(--h-row-compact) + 2px); }
+          .activity__row { min-height: var(--h-row-compact); }
+        }
+      `,
+      "pages/chat/ui/ActivityCard.css",
+    );
+    expect(compactRowTokenFindings(fixture)).toEqual([
+      "pages/chat/ui/ActivityCard.css: :root --compact-alias: var(--h-row-compact)",
+      "pages/chat/ui/ActivityCard.css: .btn min-height: var(--h-row-compact, 28px)",
+      "pages/chat/ui/ActivityCard.css: .input height: calc(var(--h-row-compact) + 2px)",
+    ]);
+  });
+
+  it("keeps every ActivityCard hover behind hover: hover", () => {
+    expect(bareHoverFindings(flat, "pages/chat/ui/ActivityCard.css")).toEqual([]);
+    const fixture = fixtureEntries(`
+      @layer pages {
+        .activity__row-btn:hover { color: var(--ink); }
+        @media not (hover: hover) {
+          .activity__row-btn:hover .activity__row-chev { opacity: 1; }
+        }
+        @media (hover: hover), (max-width: 900px) {
+          .activity__head:hover { background: var(--ink-hover-soft); }
+        }
+        @media (hover: hover) {
+          .activity__details:hover { color: var(--ink); }
+        }
+      }
+    `);
+    expect(bareHoverFindings(fixture, "fixture.css")).toEqual([
+      "fixture.css: .activity__row-btn:hover",
+      "fixture.css: .activity__row-btn:hover .activity__row-chev",
+      "fixture.css: .activity__head:hover",
+    ]);
+  });
+
+  it("keeps the shared ghost hover behind hover: hover", () => {
+    const ghost = flat.filter(
+      (entry) =>
+        entry.path === "shared/ui/Button/Button.css" &&
+        entry.selectors.some((selector) => /\.btn--ghost(?:-danger)?:hover/.test(selector)),
+    );
+    expect(ghost.length).toBeGreaterThan(0);
+    expect(bareHoverFindings(ghost, "shared/ui/Button/Button.css")).toEqual([]);
   });
 
   it("times every animation through the motion tokens or the exact keyframe whitelist", () => {
