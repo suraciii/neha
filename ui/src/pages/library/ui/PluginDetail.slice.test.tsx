@@ -790,17 +790,28 @@ describe("OAuth client settings slice", () => {
     expect(panel.textContent).toContain("No OAuth client is configured yet.");
     expect(panel.textContent).toContain(oauthRedirectUri());
 
-    const secret = element<HTMLInputElement>(view, 'input[name="oauth_client_secret_s2"]');
-    type(element<HTMLInputElement>(view, 'input[name="oauth_client_id_s2"]'), "client-123");
+    const admin = element<HTMLDetailsElement>(view, '[data-oauth-admin="s2"]');
+    const summary = element<HTMLElement>(view, '[data-oauth-admin="s2"] summary');
+    expect(admin.open).toBe(false);
+    expect(summary.getAttribute("aria-expanded")).toBe("false");
+    click(summary);
+    expect(admin.open).toBe(true);
+    expect(summary.getAttribute("aria-expanded")).toBe("true");
+    const secret = element<HTMLInputElement>(view, 'input[name="oauth_admin_client_secret_s2"]');
+    type(element<HTMLInputElement>(view, 'input[name="oauth_admin_client_id_s2"]'), "client-123");
     type(secret, "client-secret-xyz");
-    type(element<HTMLInputElement>(view, 'input[name="oauth_client_scopes_s2"]'), "read write");
+    type(
+      element<HTMLInputElement>(view, 'input[name="oauth_admin_client_scopes_s2"]'),
+      "read write",
+    );
     expect(secret.type).toBe("password");
     expect(secret.getAttribute("autocomplete")).toBe("off");
 
-    flush(() => fireEvent.submit(element(view, '[data-form="oauth-client-s2"]')));
+    flush(() => fireEvent.submit(element(view, '[data-form="oauth_admin-client-s2"]')));
     await waitFor(() => expect(space.asked).toContain("mcp_oauth_client_set"));
     expect(space.frames.find((frame) => frame.name === "mcp_oauth_client_set")?.args).toEqual({
       server: "s2",
+      scope: "space",
       client_id: "client-123",
       client_secret: "client-secret-xyz",
       scopes: "read write",
@@ -812,8 +823,8 @@ describe("OAuth client settings slice", () => {
     await waitFor(() => expect(secret.value).toBe(""));
     expect(view.baseElement.innerHTML).not.toContain("client-secret-xyz");
 
-    // The write refreshes mcp_list, and the refreshed page closes the panel;
-    // reopening reads the saved public metadata and drops the hint.
+    // The write refreshes mcp_list; the open panel and Admin disclosure stay
+    // open, read the saved public metadata, and drop the hint.
     await waitFor(() =>
       expect(space.servers.find((server) => server.server === "s2")?.oauth_client).toMatchObject({
         client_id: "client-123",
@@ -825,6 +836,7 @@ describe("OAuth client settings slice", () => {
     await waitFor(() =>
       expect(element(view, '[data-oauth-settings="s2"]').textContent).toContain("client-123"),
     );
+    expect(element<HTMLDetailsElement>(view, '[data-oauth-admin="s2"]').open).toBe(true);
     const saved = element(view, '[data-oauth-settings="s2"]');
     expect(saved.textContent).toContain("This Space");
     expect(saved.textContent).toContain("Saved");
@@ -842,6 +854,7 @@ describe("OAuth client settings slice", () => {
     await waitFor(() => expect(space.asked).toContain("mcp_oauth_client_clear"));
     expect(space.frames.find((frame) => frame.name === "mcp_oauth_client_clear")?.args).toEqual({
       server: "s2",
+      scope: "space",
     });
     await waitFor(() =>
       expect(space.servers.find((server) => server.server === "s2")?.oauth_client).toBeUndefined(),
@@ -853,27 +866,112 @@ describe("OAuth client settings slice", () => {
     );
     const cleared = element(view, '[data-oauth-settings="s2"]');
     expect(cleared.textContent).toContain("Browser sign-in needs an OAuth client");
+    expect(element<HTMLDetailsElement>(view, '[data-oauth-admin="s2"]').open).toBe(true);
     // Once the OAuth client is cleared and sign-in requires a client again,
     // Sign in stays hidden and the Access Token form is ready.
     expect(maybeButton(view, "Sign in")).toBeNull();
     expect(view.baseElement.querySelector('input[name="connection_token_s2"]')).toBeTruthy();
   });
 
-  it("hides the settings from a Member and keeps the sign-in button", async () => {
-    const { view } = await mountDetail({
+  it("lets a Member configure their own OAuth app and keeps the Space app hidden", async () => {
+    const { view, space } = await mountDetail({
       setup: (s) => {
         s.account.is_admin = false;
         s.account.role = "member";
       },
     });
 
-    expect(view.baseElement.querySelector("[data-oauth-toggle]")).toBeNull();
-    expect(view.baseElement.querySelector("[data-oauth-settings]")).toBeNull();
     expect(button(view, "Sign in")).toBeTruthy();
+    const toggle = element<HTMLElement>(view, '[data-oauth-toggle="s2"]');
+    click(toggle);
+    await waitFor(() =>
+      expect(element(view, '[data-oauth-settings="s2"]').textContent).toContain("My OAuth app"),
+    );
+    expect(view.baseElement.querySelector('[data-oauth-admin="s2"]')).toBeNull();
     await waitFor(() =>
       expect(view.baseElement.querySelector("[data-token-preferred]")).toBeTruthy(),
     );
-    expect(view.baseElement.textContent).toContain("ask a Space Admin to configure OAuth");
+    expect(view.baseElement.textContent).toContain("open OAuth client settings to configure");
+
+    type(element<HTMLInputElement>(view, 'input[name="oauth_client_id_s2"]'), "member-client");
+    click(button(view, "No secret"));
+    flush(() => fireEvent.submit(element(view, '[data-form="oauth-client-s2"]')));
+    await waitFor(() => expect(space.asked).toContain("mcp_oauth_client_set"));
+    expect(space.frames.find((frame) => frame.name === "mcp_oauth_client_set")?.args).toEqual({
+      server: "s2",
+      scope: "user",
+      client_id: "member-client",
+      client_secret: null,
+      scopes: null,
+      auth_method: "none",
+      send_resource: true,
+    });
+    await waitFor(() =>
+      expect(space.servers.find((server) => server.server === "s2")?.oauth_client).toMatchObject({
+        client_id: "member-client",
+        source: "user",
+      }),
+    );
+    await waitFor(() =>
+      expect(element(view, '[data-oauth-settings="s2"]').textContent).toContain("member-client"),
+    );
+
+    await waitFor(() => expect(button(view, "Remove my app").disabled).toBe(false));
+    click(button(view, "Remove my app"));
+    await waitFor(() => expect(button(view, "Remove my app").disabled).toBe(false));
+    click(button(view, "Remove my app"));
+    await waitFor(() => expect(space.asked).toContain("mcp_oauth_client_clear"));
+    expect(space.frames.find((frame) => frame.name === "mcp_oauth_client_clear")?.args).toEqual({
+      server: "s2",
+      scope: "user",
+    });
+    await waitFor(() =>
+      expect(space.servers.find((server) => server.server === "s2")?.oauth_client).toBeUndefined(),
+    );
+    expect(view.baseElement.querySelector('[data-oauth-admin="s2"]')).toBeNull();
+  });
+
+  it("lets a personal server's owner save and clear its OAuth app", async () => {
+    const { view, space } = await mountDetail({
+      setup: (s) => {
+        s.servers = s.servers.map((server) =>
+          server.server === "s2" || server.server === "s3"
+            ? { ...server, scope: "user", user: "u1", by: "u1", by_name: "Ada" }
+            : server,
+        );
+      },
+    });
+    expect(view.baseElement.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
+    const panel = await openOAuth(view, space);
+    expect(view.baseElement.querySelector('[data-oauth-admin="s2"]')).toBeNull();
+    expect(panel.querySelector("h4")).toBeNull();
+    expect(panel.textContent).toContain("No OAuth client is configured yet.");
+
+    type(element<HTMLInputElement>(view, 'input[name="oauth_client_id_s2"]'), "personal-client");
+    click(button(view, "No secret"));
+    flush(() => fireEvent.submit(element(view, '[data-form="oauth-client-s2"]')));
+    await waitFor(() => expect(space.asked).toContain("mcp_oauth_client_set"));
+    expect(space.frames.find((frame) => frame.name === "mcp_oauth_client_set")?.args).toEqual({
+      server: "s2",
+      scope: "user",
+      client_id: "personal-client",
+      client_secret: null,
+      scopes: null,
+      auth_method: "none",
+      send_resource: true,
+    });
+    await waitFor(() =>
+      expect(element(view, '[data-oauth-settings="s2"]').textContent).toContain("personal-client"),
+    );
+    await waitFor(() => expect(button(view, "Clear client").disabled).toBe(false));
+    click(button(view, "Clear client"));
+    await waitFor(() => expect(button(view, "Clear client").disabled).toBe(false));
+    click(button(view, "Clear client"));
+    await waitFor(() => expect(space.asked).toContain("mcp_oauth_client_clear"));
+    expect(space.frames.find((frame) => frame.name === "mcp_oauth_client_clear")?.args).toEqual({
+      server: "s2",
+      scope: "user",
+    });
   });
 
   it("copies the redirect URI and announces it", async () => {
@@ -917,6 +1015,7 @@ describe("OAuth client settings slice", () => {
     await waitFor(() => expect(space.asked).toContain("mcp_oauth_client_set"));
     expect(space.frames.find((frame) => frame.name === "mcp_oauth_client_set")?.args).toEqual({
       server: "s2",
+      scope: "user",
       client_id: "manual-client",
       client_secret: null,
       scopes: null,

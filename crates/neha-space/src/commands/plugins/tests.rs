@@ -154,6 +154,7 @@ fn mcp_view(name: &str, url: Option<&str>, command: Option<&str>) -> McpServerVi
         plugin: None,
         headers: BTreeMap::new(),
         oauth_client: None,
+        user_oauth_clients: Default::default(),
         auth_required: false,
         seq: Seq::from_i64(1).unwrap(),
     }

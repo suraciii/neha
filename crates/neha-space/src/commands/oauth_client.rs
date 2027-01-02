@@ -18,9 +18,11 @@ use serde_json::json;
 
 use super::{
     CommandEnvelope, McpEnv, Outcome, append_with_secrets, recorded_outcome, replay_owned,
+    store_error,
 };
 use crate::error::ApiError;
 use crate::identity::Account;
+use neha_record_sql::store::SecretWrite;
 use neha_space_api::responses::{
     McpOAuthClientResult, McpOAuthClientSource, McpOAuthInfoReason, McpOAuthInfoResult,
 };
@@ -31,16 +33,80 @@ use neha_space_api::responses::{
 /// have been refused by a proxy that would make the URL part of the error.
 const AUTH_METADATA_UNAVAILABLE: &str = "the MCP server's authorization metadata could not be read";
 
-/// Whether one account may configure one server's OAuth client.
+/// The client slot one command targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClientTarget {
+    /// The server-level client: a Space server's shared client, or a personal
+    /// server's owner client. The event carries no `user`.
+    Server,
+    /// One member's personal override on a Space server.
+    User(Id),
+}
+
+impl ClientTarget {
+    /// The member whose personal override this target names, if any.
+    fn user(self) -> Option<Id> {
+        match self {
+            Self::Server => None,
+            Self::User(user) => Some(user),
+        }
+    }
+}
+
+/// Resolves which client slot one account may configure on one server.
 ///
-/// The Admin configures the Space's servers; a personal server belongs to its
-/// connector, who configures its client alone.
-fn may_configure(account: &Account, server: &neha_record::state::McpServerView) -> bool {
+/// A personal server has only its owner's server-level client: its owner alone
+/// configures it, and naming the Space target is refused. On a Space server
+/// every signed-in member may configure their own personal override; only the
+/// Admin configures the Space's shared client. An omitted target keeps the
+/// historical Admin default of Space, while a member defaults to their own
+/// override.
+fn resolve_target(
+    account: &Account,
+    server: &neha_record::state::McpServerView,
+    requested: Option<McpScope>,
+) -> Result<ClientTarget, ApiError> {
     match server.scope {
-        McpScope::Space => account.is_admin,
-        // The Admin is not special for a personal server: its owner alone
-        // configures its client, matching who may read and sign in to it.
-        McpScope::User => server.user == Some(account.id),
+        McpScope::Space => {
+            let target = match requested {
+                Some(scope) => scope,
+                None if account.is_admin => McpScope::Space,
+                None => McpScope::User,
+            };
+            match target {
+                McpScope::User => Ok(ClientTarget::User(account.id)),
+                McpScope::Space if account.is_admin => Ok(ClientTarget::Server),
+                McpScope::Space => Err(ApiError::forbidden(
+                    "only the Admin configures a Space server's shared OAuth client",
+                )),
+            }
+        }
+        McpScope::User => {
+            // The Admin is not special for a personal server: its owner alone
+            // configures its client, matching who may read and sign in to it.
+            if server.user != Some(account.id) {
+                return Err(ApiError::forbidden(
+                    "only the owner of a personal server configures its OAuth client",
+                ));
+            }
+            if requested == Some(McpScope::Space) {
+                return Err(ApiError::invalid_argument(
+                    "a personal MCP server has no Space-level OAuth client",
+                ));
+            }
+            Ok(ClientTarget::Server)
+        }
+    }
+}
+
+/// The broadcast scope and result scope of one target.
+fn client_event_scope(
+    target: ClientTarget,
+    server: &neha_record::state::McpServerView,
+) -> McpScope {
+    match target {
+        ClientTarget::User(_) => McpScope::User,
+        ClientTarget::Server => server.scope,
     }
 }
 
@@ -140,9 +206,11 @@ fn sign_in_readiness(
 /// secret without the configuration that names it. A set without a secret
 /// deletes the stored one: leaving it behind would let a public client's
 /// sign-in keep presenting a secret its Admin removed.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn mcp_oauth_client_set(
     envelope: CommandEnvelope<'_, &McpEnv<'_>>,
     server: Id,
+    scope: Option<McpScope>,
     client_id: String,
     client_secret: Option<VaultSecret>,
     scopes: Option<String>,
@@ -180,11 +248,7 @@ pub(super) async fn mcp_oauth_client_set(
     let Some(view) = view else {
         return Err(ApiError::not_found("no such MCP server"));
     };
-    if !may_configure(account, &view) {
-        return Err(ApiError::forbidden(
-            "only the Admin, or the owner of a personal server, configures its OAuth client",
-        ));
-    }
+    let target = resolve_target(account, &view, scope)?;
     if view.transport() != McpTransport::StreamableHttp {
         return Err(ApiError::invalid_argument(
             "only an HTTP MCP server uses an OAuth client",
@@ -196,12 +260,25 @@ pub(super) async fn mcp_oauth_client_set(
     let has_secret = client_secret.is_some();
     let auth_method = auth_method_argument(auth_method, has_secret)?;
     let send_resource = send_resource.unwrap_or(true);
+    if matches!(target, ClientTarget::User(_))
+        && !context
+            .core
+            .store
+            .mcp_user_oauth_clients_writable()
+            .await
+            .map_err(store_error)?
+    {
+        return Err(ApiError::unavailable(
+            "this Space is mid-upgrade; finish migrate-schema --contract before configuring a personal OAuth client",
+        ));
+    }
+    let client_slot = target.user();
     let mut secret_writes = match &client_secret {
         Some(secret) => vec![
             context
                 .secrets
                 .provider_keys
-                .seal_mcp_oauth_client_write(server, &client_id, auth_method, secret)
+                .seal_mcp_oauth_client_write(server, client_slot, &client_id, auth_method, secret)
                 .map_err(|_| ApiError::internal("cannot seal the OAuth client secret"))?,
         ],
         // A public client keeps no secret; the slot is cleared with the event
@@ -210,40 +287,59 @@ pub(super) async fn mcp_oauth_client_set(
             context
                 .secrets
                 .provider_keys
-                .delete_mcp_oauth_client_write(server)
+                .delete_mcp_oauth_client_write(server, client_slot)
                 .map_err(|_| ApiError::internal("cannot clear the OAuth client secret"))?,
         ],
     };
     // Tokens issued to the previous client do not authorise the new one. A
-    // first configuration changes no existing Space client, so DCR- or
-    // Deployment-issued tokens stay valid; their refresh checks the identity
-    // before any secret is sent.
-    if view.oauth_client.is_some() {
-        secret_writes.push(
-            context
+    // member's own override only drops that member's OAuth credential; the
+    // Space's shared client drops only credentials issued to the Space's own
+    // configured client, leaving personal overrides, Deployment clients, and
+    // dynamically registered sessions alone.
+    match target {
+        ClientTarget::User(user) => {
+            secret_writes.push(SecretWrite::Delete {
+                name: crate::secrets::mcp_oauth_token_name(server, Some(user)),
+            });
+        }
+        ClientTarget::Server if view.oauth_client.is_some() => {
+            let users: Vec<Id> = {
+                let state = context
+                    .core
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                state.users.keys().copied().collect()
+            };
+            let previous = context
                 .secrets
                 .provider_keys
-                .delete_mcp_oauth_credentials_write(server)
-                .map_err(|_| ApiError::internal("cannot drop the previous OAuth credentials"))?,
-        );
+                .space_oauth_credential_writes(server, &users)
+                .await
+                .map_err(|_| ApiError::internal("cannot drop the previous OAuth credentials"))?;
+            secret_writes.extend(previous);
+        }
+        ClientTarget::Server => {}
     }
-    let draft = EventDraft::new(
-        EventKind::McpOAuthClientSet,
-        Author::User(account.id),
-        json!({
-            "server": server,
-            "client_id": client_id,
-            "has_secret": has_secret,
-            "auth_method": auth_method,
-            "send_resource": send_resource,
-            "scopes": scopes,
-            "generation": Id::new(),
-            "by": account.id,
-            // Only the broadcast audience reads this; the server keeps its
-            // own scope.
-            "scope": view.scope,
-        }),
-    );
+    let event_scope = client_event_scope(target, &view);
+    let generation = Id::new();
+    let mut data = json!({
+        "server": server,
+        "client_id": client_id.clone(),
+        "has_secret": has_secret,
+        "auth_method": auth_method,
+        "send_resource": send_resource,
+        "scopes": scopes.clone(),
+        "generation": generation,
+        "by": account.id,
+        // Only the broadcast audience reads this; the server keeps its own
+        // scope.
+        "scope": event_scope,
+    });
+    if let Some(user) = target.user() {
+        data["user"] = json!(user);
+    }
+    let draft = EventDraft::new(EventKind::McpOAuthClientSet, Author::User(account.id), data);
     let result = serde_json::to_value(McpOAuthClientResult {
         server,
         client_id: Some(client_id),
@@ -251,7 +347,11 @@ pub(super) async fn mcp_oauth_client_set(
         auth_method: Some(auth_method),
         send_resource: Some(send_resource),
         scopes,
-        source: Some(McpOAuthClientSource::Space),
+        source: Some(match target {
+            ClientTarget::User(_) => McpOAuthClientSource::User,
+            ClientTarget::Server => McpOAuthClientSource::Space,
+        }),
+        client_scope: event_scope,
         cleared: false,
         user: account.id,
     })
@@ -283,6 +383,7 @@ pub(super) async fn mcp_oauth_client_set(
 pub(super) async fn mcp_oauth_client_clear(
     envelope: CommandEnvelope<'_, &McpEnv<'_>>,
     server: Id,
+    scope: Option<McpScope>,
 ) -> Result<Outcome, ApiError> {
     let CommandEnvelope {
         context,
@@ -312,40 +413,98 @@ pub(super) async fn mcp_oauth_client_clear(
     let Some(view) = view else {
         return Err(ApiError::not_found("no such MCP server"));
     };
-    if !may_configure(account, &view) {
-        return Err(ApiError::forbidden(
-            "only the Admin, or the owner of a personal server, configures its OAuth client",
+    let target = resolve_target(account, &view, scope)?;
+    if matches!(target, ClientTarget::User(_))
+        && !context
+            .core
+            .store
+            .mcp_user_oauth_clients_writable()
+            .await
+            .map_err(store_error)?
+    {
+        return Err(ApiError::unavailable(
+            "this Space is mid-upgrade; finish migrate-schema --contract before clearing a personal OAuth client",
         ));
     }
+    let client_slot = target.user();
     let mut secret_writes = vec![
         context
             .secrets
             .provider_keys
-            .delete_mcp_oauth_client_write(server)
+            .delete_mcp_oauth_client_write(server, client_slot)
             .map_err(|_| ApiError::internal("cannot clear the OAuth client secret"))?,
     ];
-    // Only a Space client's removal invalidates its envelopes. Clearing a
-    // server that never had one is idempotent and leaves DCR- or
-    // Deployment-issued sessions alone.
-    if view.oauth_client.is_some() {
-        secret_writes.push(
-            context
+    // Only credentials issued to the cleared client are invalidated: a
+    // member's own override drops that member's OAuth credential, and the
+    // Space's shared client drops only Space-client envelopes. Clearing a
+    // server that never had one is idempotent and leaves DCR-, Deployment-,
+    // and personal-override sessions alone.
+    match target {
+        ClientTarget::User(user) => {
+            // Clearing an override that does not exist is idempotent and must
+            // leave a member's Space, Deployment, or DCR session alone.
+            if view.user_oauth_clients.contains_key(&user) {
+                let stored = match context
+                    .secrets
+                    .provider_keys
+                    .stored_mcp_credential_slot(server, Some(user))
+                    .await
+                {
+                    Ok(stored) => stored,
+                    Err(crate::secrets::SecretsError::Corrupt) => None,
+                    Err(_) => {
+                        return Err(ApiError::internal(
+                            "cannot read the stored OAuth credential",
+                        ));
+                    }
+                };
+                if matches!(
+                    stored,
+                    Some((
+                        crate::secrets::StoredMcpCredential::OAuth(credential),
+                        _
+                    )) if credential.client_source == crate::secrets::OAuthClientSource::User
+                ) {
+                    secret_writes.push(SecretWrite::Delete {
+                        name: crate::secrets::mcp_oauth_token_name(server, Some(user)),
+                    });
+                }
+            }
+        }
+        ClientTarget::Server if view.oauth_client.is_some() => {
+            let users: Vec<Id> = {
+                let state = context
+                    .core
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                state.users.keys().copied().collect()
+            };
+            let previous = context
                 .secrets
                 .provider_keys
-                .delete_mcp_oauth_credentials_write(server)
-                .map_err(|_| ApiError::internal("cannot drop the stored OAuth credentials"))?,
-        );
+                .space_oauth_credential_writes(server, &users)
+                .await
+                .map_err(|_| ApiError::internal("cannot drop the stored OAuth credentials"))?;
+            secret_writes.extend(previous);
+        }
+        ClientTarget::Server => {}
+    }
+    let event_scope = client_event_scope(target, &view);
+    let mut data = json!({
+        "server": server,
+        "by": account.id,
+        // Only the broadcast audience reads this; the server keeps its own
+        // scope.
+        "scope": event_scope,
+    });
+    if let Some(user) = target.user() {
+        data["user"] = json!(user);
     }
     let draft = EventDraft::new(
         EventKind::McpOAuthClientCleared,
         Author::User(account.id),
-        json!({
-            "server": server,
-            "by": account.id,
-            // Only the broadcast audience reads this; the server keeps its
-            // own scope.
-            "scope": view.scope,
-        }),
+        data,
     );
     let result = serde_json::to_value(McpOAuthClientResult {
         server,
@@ -355,6 +514,7 @@ pub(super) async fn mcp_oauth_client_clear(
         send_resource: None,
         scopes: None,
         source: None,
+        client_scope: event_scope,
         cleared: true,
         user: account.id,
     })
@@ -424,11 +584,14 @@ pub(super) async fn mcp_oauth_info(
         .authorization_info(&url, &redirect_base, &view.headers)
         .await
         .map_err(|_| ApiError::unavailable(AUTH_METADATA_UNAVAILABLE))?;
-    // The Space's own client wins over the Deployment's; a server no one
-    // configured offers discovery's dynamic registration instead. The merge
-    // lives beside the `mcp_list` row that shows the same client.
+    // The caller's personal override wins, then the Space's own client, then
+    // the Deployment's; a server no one configured offers discovery's dynamic
+    // registration instead. The merge lives beside the `mcp_list` row that
+    // shows the same client.
     let deployment = context.plugins.snapshot(context.core.config).await?;
-    let oauth_client = super::mcp::effective_oauth_client(&view, &deployment.oauth_clients);
+    let space_oauth_client = super::mcp::space_oauth_client(&view, &deployment.oauth_clients);
+    let oauth_client =
+        super::mcp::effective_oauth_client(&view, &deployment.oauth_clients, account.id);
     // A Client ID Metadata Document is served by this Space, so the Space needs
     // a public HTTPS origin the authorization server can fetch it from; a
     // configured client or dynamic registration needs no such origin.
@@ -448,6 +611,7 @@ pub(super) async fn mcp_oauth_info(
         client_id_metadata_document_supported: info.client_id_metadata_document_supported,
         scopes_supported: info.scopes_supported,
         oauth_client,
+        space_oauth_client,
         sign_in_ready,
         reason,
     })
@@ -464,6 +628,7 @@ pub(super) async fn mcp_oauth_info(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use neha::error::ErrorCode;
     use neha::record::EventDraft;
     use neha::seq::Seq;
     use neha_record::state::McpServerView;
@@ -484,6 +649,7 @@ mod tests {
             plugin: None,
             headers: Default::default(),
             oauth_client: None,
+            user_oauth_clients: Default::default(),
             auth_required: false,
             seq: Seq::ZERO,
         }
@@ -504,15 +670,52 @@ mod tests {
             role: neha::role::Role::Member,
         };
         let space = server(McpScope::Space, None);
-        assert!(may_configure(&admin, &space));
-        assert!(!may_configure(&member, &space));
+        assert_eq!(
+            resolve_target(&admin, &space, None).unwrap(),
+            ClientTarget::Server,
+            "an Admin keeps the historical Space default"
+        );
+        assert_eq!(
+            resolve_target(&admin, &space, Some(McpScope::User)).unwrap(),
+            ClientTarget::User(admin.id)
+        );
+        assert_eq!(
+            resolve_target(&member, &space, None).unwrap(),
+            ClientTarget::User(member.id),
+            "a member defaults to their own override"
+        );
+        assert_eq!(
+            resolve_target(&member, &space, Some(McpScope::User)).unwrap(),
+            ClientTarget::User(member.id)
+        );
+        assert!(
+            resolve_target(&member, &space, Some(McpScope::Space))
+                .unwrap_err()
+                .code()
+                == ErrorCode::Forbidden
+        );
 
         let personal = server(McpScope::User, Some(member.id));
-        assert!(may_configure(&member, &personal));
+        assert_eq!(
+            resolve_target(&member, &personal, None).unwrap(),
+            ClientTarget::Server
+        );
+        assert_eq!(
+            resolve_target(&member, &personal, Some(McpScope::User)).unwrap(),
+            ClientTarget::Server
+        );
+        assert!(
+            resolve_target(&member, &personal, Some(McpScope::Space))
+                .unwrap_err()
+                .code()
+                == ErrorCode::InvalidArgument
+        );
         // The Admin is not special for another account's personal server.
-        assert!(!may_configure(&admin, &personal));
+        assert!(
+            resolve_target(&admin, &personal, None).unwrap_err().code() == ErrorCode::Forbidden
+        );
         let other = server(McpScope::User, Some(Id::new()));
-        assert!(!may_configure(&member, &other));
+        assert!(resolve_target(&member, &other, None).unwrap_err().code() == ErrorCode::Forbidden);
         // A personal server is invisible to anyone but its owner.
         assert!(may_read(&member, &personal));
         assert!(!may_read(&member, &other));
@@ -609,6 +812,7 @@ mod tests {
             send_resource: Some(true),
             scopes: None,
             source: Some(McpOAuthClientSource::Space),
+            client_scope: McpScope::Space,
             cleared: false,
             user: by,
         })

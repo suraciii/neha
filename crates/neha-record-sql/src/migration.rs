@@ -1155,7 +1155,7 @@ async fn postgres_v37_checksum(
 /// Additive Space columns that an N-1 stopped SQLite source may lack. When
 /// absent from the source, PostgreSQL supplies the column's `DEFAULT`; when
 /// present, migration copies them faithfully.
-const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 32] = [
+const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 33] = [
     ("bots", "starter_prompts_json"),
     ("commands", "actor_id"),
     ("commands", "created_at"),
@@ -1188,6 +1188,7 @@ const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 32] = [
     ("threads", "archived_at"),
     ("tasks", "archived_at"),
     ("tasks", "state_changed_at"),
+    ("mcps", "user_oauth_clients_json"),
 ];
 
 #[allow(clippy::too_many_arguments)]
@@ -1450,8 +1451,10 @@ pub async fn verify_target_space_version(
 /// conversation columns, schema 72/73/74 objects, schema 76 memory
 /// tombstones, schema 77 event-fact columns and run-steers table, and the
 /// schema 78 command actor column, the schema 79 Workspace archive multipart
-/// upload column, the schema 80 space limits column, and the schema 81
-/// application policy columns present.
+/// upload column, the schema 80 space limits column, the schema 81 task
+/// state columns, the schema 82 application policy columns, the schema 83
+/// deferred wakes table, the schema 84 thread/task archive columns, and the
+/// schema 86 per-member MCP OAuth client column present.
 pub async fn verify_target_space_objects(
     connection: &mut PgConnection,
     space_version: i64,
@@ -1486,10 +1489,11 @@ pub async fn verify_target_space_objects(
         || !postgres::v82_schema_present(connection).await?
         || !postgres::v83_schema_present(connection).await?
         || !postgres::v84_schema_present(connection).await?
+        || !postgres::v86_schema_present(connection).await?
         || !postgres::clean_space_indexes_valid(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} is missing schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81/82/83/84 objects (schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, schema 72 message source column, schema 73 task title/group archive columns, schema 74 read watermarks, schema 75 background process origin, schema 76 memory tombstones, schema 77 event facts, schema 78 command actors, schema 79 Workspace archive multipart uploads, schema 80 space limits, schema 81 task state columns, schema 82 application policy columns, schema 83 deferred wakes, schema 84 thread/task archive columns) or valid clean indexes; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} is missing schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81/82/83/84/86 objects (schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, schema 72 message source column, schema 73 task title/group archive columns, schema 74 read watermarks, schema 75 background process origin, schema 76 memory tombstones, schema 77 event facts, schema 78 command actors, schema 79 Workspace archive multipart uploads, schema 80 space limits, schema 81 task state columns, schema 82 application policy columns, schema 83 deferred wakes, schema 84 thread/task archive columns, schema 86 per-member MCP OAuth client overrides) or valid clean indexes; run migrate-schema --expand before migration"
         )));
     }
     Ok(())

@@ -705,7 +705,11 @@ pub(super) async fn apply_bot_capabilities(
             let sign_in_required = match prepared.oauth_clients.as_deref() {
                 Some(oauth_clients) => {
                     if let Some(view) = catalog.mcp(*server) {
-                        crate::mcp::anonymous_requires_sign_in(view, oauth_clients)
+                        crate::mcp::anonymous_requires_sign_in(
+                            view,
+                            oauth_clients,
+                            Some(account.id),
+                        )
                     } else if let Some(brief) = new_metadata.servers.get(server) {
                         brief.auth_required
                             || brief.url.as_deref().is_some_and(|url| {

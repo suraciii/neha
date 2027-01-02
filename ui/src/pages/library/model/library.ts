@@ -561,6 +561,7 @@ export function createLibrary(deps: LibraryDeps) {
 
   function setServerOAuthClient(
     server: string,
+    scope: "user" | "space",
     clientId: string,
     clientSecret: string | null,
     scopes: string | null,
@@ -569,6 +570,7 @@ export function createLibrary(deps: LibraryDeps) {
   ): Promise<boolean> {
     const args: CommandArgs<"mcp_oauth_client_set"> = {
       server,
+      scope,
       client_id: clientId,
       client_secret: clientSecret,
       scopes,
@@ -581,8 +583,8 @@ export function createLibrary(deps: LibraryDeps) {
     });
   }
 
-  function clearServerOAuthClient(server: string): Promise<boolean> {
-    return libraryCommand(() => commands.command("mcp_oauth_client_clear", { server })).then(
+  function clearServerOAuthClient(server: string, scope: "user" | "space"): Promise<boolean> {
+    return libraryCommand(() => commands.command("mcp_oauth_client_clear", { server, scope })).then(
       (accepted) => {
         if (accepted) forgetServerOAuthInfo(server);
         return accepted;

@@ -2190,14 +2190,22 @@ by: string,
  * Where the server's credential belonged, so the event stream can decide
  * whether every member may see the removal.
  */
-scope: McpScope, };
+scope: McpScope,
+/**
+ * The member whose personal override this event clears on a Space server.
+ *
+ * `None` targets the server-level client (a Space server's shared client,
+ * or a personal server's owner client).
+ */
+user?: string | null, };
 
 /**
  * The data of `neha.mcp.oauth_client.set`.
  *
  * It records the public half of the OAuth client an Admin preconfigured for a
- * server: the identifier and scope every member may read, and whether the
- * Vault holds the matching secret. The secret never enters the record.
+ * server, or a member preconfigured for their own sign-in on a Space server:
+ * the identifier and scope every reader may see, and whether the Vault holds
+ * the matching secret. The secret never enters the record.
  */
 export type McpOAuthClientSet = {
 /**
@@ -2246,7 +2254,14 @@ generation?: string | null,
  * configuration: only a Space server's client is every member's. The
  * projection never trusts it over the server the record already holds.
  */
-scope: McpScope, };
+scope: McpScope,
+/**
+ * The member whose personal override this event sets on a Space server.
+ *
+ * `None` targets the server-level client (a Space server's shared client,
+ * or a personal server's owner client).
+ */
+user?: string | null, };
 
 /**
  * Where an MCP server's credential and tools belong.

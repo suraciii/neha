@@ -1302,13 +1302,15 @@ async fn scrub_app_context(
             }
         }
 
-        let mut secret_names = Vec::with_capacity(mcp_servers.len() * 5 + state.providers.len());
+        let mut secret_names = Vec::with_capacity(mcp_servers.len() * 6 + state.providers.len());
         for server in &mcp_servers {
             for slot in [Some(account), None] {
                 secret_names.push(crate::secrets::mcp_name(*server, slot));
                 secret_names.push(crate::secrets::mcp_oauth_token_name(*server, slot));
             }
-            secret_names.push(crate::secrets::mcp_oauth_client_name(*server));
+            for slot in [None, Some(account)] {
+                secret_names.push(crate::secrets::mcp_oauth_client_name(*server, slot));
+            }
         }
         for provider in state.providers.values() {
             if provider.scope == ProviderScope::Space
@@ -1389,24 +1391,27 @@ async fn scrub_app_context(
                 }
             }
         }
-        // A preconfigured client secret may echo in a Card's answer too.
-        match opened_secrets.get(&crate::secrets::mcp_oauth_client_name(*server)) {
-            Some(Ok(value)) => {
-                match crate::secrets::OAuthClientSecret::decode(value) {
-                    Ok(client) => {
-                        builder.add_secret(&client.secret);
-                    }
-                    // A row that does not decode is not a secret to guess at:
-                    // drop the entry rather than scrub the wrong text.
-                    Err(_) => {
-                        unreadable_servers.insert(*server);
+        // A preconfigured client secret, Space-wide or the acting member's
+        // personal override, may echo in a Card's answer too.
+        for slot in [None, Some(account)] {
+            match opened_secrets.get(&crate::secrets::mcp_oauth_client_name(*server, slot)) {
+                Some(Ok(value)) => {
+                    match crate::secrets::OAuthClientSecret::decode(value) {
+                        Ok(client) => {
+                            builder.add_secret(&client.secret);
+                        }
+                        // A row that does not decode is not a secret to guess at:
+                        // drop the entry rather than scrub the wrong text.
+                        Err(_) => {
+                            unreadable_servers.insert(*server);
+                        }
                     }
                 }
+                Some(Err(_)) => {
+                    unreadable_servers.insert(*server);
+                }
+                None => {}
             }
-            Some(Err(_)) => {
-                unreadable_servers.insert(*server);
-            }
-            None => {}
         }
     }
     for (name, opened) in &opened_secrets {
