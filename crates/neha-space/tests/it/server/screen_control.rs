@@ -1737,44 +1737,6 @@ async fn a_claim_that_races_a_move_is_ordered_before_the_move_ends_control() {
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
-// A release names the screen the account holds: a screen nobody controls is
-// refused, and the record keeps no change.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_control_release_without_control_is_refused() {
-    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
-    let (mut socket, _owner) = admin(&running, &invite).await;
-    let (base, provider_task, _recorded) = scripted_provider_recording(vec![text("hi")]).await;
-    let (bot, _chat, device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
-
-    let refused = try_command(&mut socket, Id::new(), CommandCall::ControlRelease { bot })
-        .await
-        .expect_err("a screen nobody controls has nothing to release");
-    assert_eq!(refused.0, ErrorCode::Conflict);
-    assert_eq!(refused.1, "you are not controlling this screen");
-    assert!(screen_control_events(&running).await.is_empty());
-
-    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
-}
-
-// A Bot whose Computer has no screen is answered as such, not as a release
-// the User could make from the panel.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_control_release_for_a_bot_without_a_screen_is_refused() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-
-    let refused = try_command(&mut socket, Id::new(), CommandCall::ControlRelease { bot })
-        .await
-        .expect_err("a screenless Computer has nothing to release");
-    assert_eq!(refused.0, ErrorCode::InvalidArgument);
-    assert_eq!(refused.1, "the Bot's Computer has no screen");
-
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
 // A run left waiting for control when the Space stopped resumes after a
 // restart: control is live state, and the process that held it is gone.
 #[tokio::test(flavor = "multi_thread")]

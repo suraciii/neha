@@ -9035,3 +9035,34 @@ async fn a_member_previews_public_and_auth_required_mcp_urls_under_deployment_po
     );
     assert_eq!(ssrf.code(), ErrorCode::Forbidden, "{ssrf}");
 }
+
+#[tokio::test]
+async fn an_install_from_a_source_the_admin_did_not_allow_is_refused() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let dir = tempfile::tempdir().unwrap();
+    let package = dir.path().join("reports");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("plugin.json"),
+        r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"reports","version":"1.2.0","description":"Weekly reports"}"#,
+    )
+    .unwrap();
+    let context = space.context();
+    let error = refused(
+        super::super::plugin_install(
+            &context.plugins_env(),
+            &admin,
+            Id::new(),
+            "install:not-allowed".to_owned(),
+            package.display().to_string(),
+            "0".repeat(64),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
+    let listed = super::super::plugin_list(&space.context().plugins_env(), &admin)
+        .await
+        .expect("the package list reads");
+    assert_eq!(listed.result, json!([]));
+}

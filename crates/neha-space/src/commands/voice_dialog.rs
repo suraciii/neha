@@ -15,6 +15,7 @@ use crate::identity::Account;
 use neha_record::conversation::drafts::MessageDraft;
 use neha_record::state::waits::{ActiveWait, active_waits_for_chat};
 
+use super::authority::question_answerable_by_voice;
 use super::{
     Outcome, append_confirming, context::env::MemberEnv, fingerprint, message_bot,
     recorded_outcome, replay_owned,
@@ -43,9 +44,11 @@ struct SmallTalkFingerprint<'a> {
 ///
 /// The Chat must be a 1:1 Chat the Account owns and may use its Bot in; a Group
 /// or Board is refused. A pending Approval, Credential request, screen wait, or
-/// Question refuses the write, so a sole Question is answered through
-/// `QuestionDecide` instead. A Run standing aside because the listener holds
-/// the screen's control does not refuse the write. A repeated command id with the same texts returns
+/// answerable foreground Question refuses the write, so a sole Question is
+/// answered through `QuestionDecide` instead; a background Run's Question
+/// stays on its Card and does not block small talk. A Run standing aside
+/// because the listener holds the screen's control does not refuse the write.
+/// A repeated command id with the same texts returns
 /// the recorded outcome without writing again; the same command id with other
 /// texts conflicts.
 pub(crate) async fn record_small_talk(
@@ -81,12 +84,19 @@ pub(crate) async fn record_small_talk(
         // wait card: the microphone stays live and small talk still records.
         let blocked = active_waits_for_chat(&*state, chat)
             .into_iter()
-            .find(|(_, wait)| {
-                !matches!(
+            .find(|(run, wait)| {
+                if matches!(
                     wait,
                     ActiveWait::Screen(screen)
                         if screen.reason == neha::record::RunWaitReason::Control
-                )
+                ) {
+                    return false;
+                }
+                !(matches!(wait, ActiveWait::Question(_))
+                    && state
+                        .runs
+                        .get(run)
+                        .is_some_and(|run| !question_answerable_by_voice(&state, run)))
             });
         if let Some((run, wait)) = blocked {
             return Err(smalltalk_blocked(run, &wait));
@@ -182,7 +192,7 @@ fn check_texts(user_text: &str, assistant_text: Option<&str>) -> Result<(), ApiE
     Ok(())
 }
 
-/// Refuses smalltalk while any wait is open in the Chat.
+/// Refuses smalltalk while a blocking wait is open in the Chat.
 fn smalltalk_blocked(run: Id, wait: &ActiveWait) -> ApiError {
     tracing::info!(
         target: "neha::voice",

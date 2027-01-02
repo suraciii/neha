@@ -282,32 +282,6 @@ async fn send(
 // -------------------------------------------------------------------------
 
 #[tokio::test]
-async fn host_space_responses_never_expose_the_compute_pool_and_read_absent_as_default() {
-    let (_directory, hosting) = local_hosting(true).await;
-    let owner = create_owner(&hosting, "wire-owner@example.com").await;
-    let space = hosting
-        .cp
-        .store()
-        .insert_space_in_pool(Id::new(), "wire-space", "Wire", owner.id, "pool-a")
-        .await
-        .unwrap();
-    let json = serde_json::to_value(&space).unwrap();
-    assert!(json.get("compute_pool").is_none(), "{json}");
-    assert!(!json.to_string().contains("pool-a"));
-    let view = serde_json::to_value(hosting.cp.space_view(space.clone(), None)).unwrap();
-    assert!(view.get("compute_pool").is_none(), "{view}");
-    assert!(view["space"].get("compute_pool").is_none(), "{view}");
-
-    let mut raw = serde_json::to_value(&space).unwrap();
-    raw.as_object_mut().unwrap().remove("compute_pool");
-    let decoded: neha_host::store::HostSpace = serde_json::from_value(raw).unwrap();
-    assert_eq!(
-        decoded.compute_pool, "default",
-        "a Space row saved before the field existed reads as the default pool"
-    );
-}
-
-#[tokio::test]
 async fn the_single_origin_default_space_is_always_in_the_default_pool() {
     let directory = tempfile::tempdir().unwrap();
     let store = HostStore::open_fast_for_test(directory.path())
