@@ -569,10 +569,15 @@ export class FakeCommands {
       case "approval_exception_remove":
       case "approval_exception_toggle":
       case "space_review_model_set":
-      case "attention_list":
       case "digest_snapshot":
       case "digest_ack":
         return preferencesCommand(ctx, name, args);
+      case "attention_list": {
+        const result = preferencesCommand(ctx, name, args);
+        const resultGate = space.resultHolds.attention_list?.shift();
+        if (resultGate) await resultGate;
+        return result;
+      }
       case "group_create":
       case "group_update":
       case "group_archive":

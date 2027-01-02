@@ -2600,12 +2600,17 @@ describe("calibration", () => {
     await settle(() => expect(tableCalls).toBe(2));
     await flush();
     await flush();
+    const groupScope = { kind: "group", group: "g1" } as const;
+    expect(value.notificationMuteState(groupScope)).toBe("muted");
+    expect(value.notificationMuteCurrent(groupScope)).toBe(false);
     expect(value.digestWaiting()).toBe(0);
     expect(value.digestWaitingPreviews()).toEqual([]);
 
     // The fresh table confirms the unmute; only then does the wait admit.
     tableReleases.shift()?.({ mutes: [] });
     await settle(() => expect(value.digestWaiting()).toBe(1));
+    await settle(() => expect(value.notificationMuteState(groupScope)).toBe("unmuted"));
+    expect(value.notificationMuteCurrent(groupScope)).toBe(true);
     await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Group question"]));
   });
 

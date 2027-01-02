@@ -185,6 +185,39 @@ describe("notification mute restoration", () => {
     expect(listed.muteIsCurrent(group)).toBe(true);
   });
 
+  it("keeps a current-generation unmuted fact when a historical mute lands before the table", async () => {
+    const bot = { kind: "bot", bot: "b1" } as const;
+    const answers: ((list: NotificationList) => void)[] = [];
+    const mutes = harness(
+      () =>
+        new Promise<NotificationList>((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    const loading = mutes.loadMutes();
+    // The live event confirms this generation's unmuted fact while the table
+    // has not answered yet.
+    mutes.applyEvent(mutedEvent(bot, false));
+    const fact = mutes.muteFact(bot);
+    expect(fact).toEqual({ state: "unmuted", revision: null });
+    expect(mutes.muteIsCurrent(bot)).toBe(true);
+    expect(mutes.muteState(bot)).toBe("unmuted");
+    expect(mutes.muted(bot)).toBe(false);
+
+    // A historical mute from a resumed/gap page must not overwrite that newer
+    // current-generation fact, advance its revision, or change its generation.
+    mutes.applyEvent(mutedEvent(bot, true), { historical: true });
+    expect(mutes.muteFact(bot)).toEqual({ state: "unmuted", revision: null });
+    expect(mutes.muteFact(bot)).toEqual(fact);
+    expect(mutes.muteIsCurrent(bot)).toBe(true);
+    expect(mutes.muteState(bot)).toBe("unmuted");
+    expect(mutes.muted(bot)).toBe(false);
+
+    answers[0]?.({ mutes: [] });
+    await loading;
+    expect(mutes.muteState(bot)).toBe("unmuted");
+  });
+
   it("merges listed mutes and clears scopes the server omitted", async () => {
     const kept = { kind: "bot", bot: "b1" } as const;
     const stale = { kind: "bot", bot: "b2" } as const;

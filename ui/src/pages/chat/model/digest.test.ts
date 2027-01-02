@@ -66,6 +66,22 @@ function snapshot(overrides: Partial<DigestSnapshotResult> = {}): DigestSnapshot
   };
 }
 
+function openDigest(overrides: Partial<NonNullable<ChatState["digest"]>> = {}) {
+  return {
+    fingerprint: "fp-open",
+    summary: "Open card.",
+    source: "fallback" as const,
+    waiting: 2,
+    unreadOutcomes: 0,
+    backlog: 2,
+    collapsed: false,
+    trigger: "away" as const,
+    computerUpdates: [],
+    members: ["q1", "q2"],
+    ...overrides,
+  };
+}
+
 function setup(options: {
   chat?: ChatState;
   accountId?: string | null;
@@ -541,6 +557,410 @@ describe("away detection", () => {
     await settle();
     expect(attempts).toBe(1);
     expect(chat.digest).toBeNull();
+  });
+  it("revokes a failed away retry when a shown card's batch is fully replaced", async () => {
+    let members = ["q1", "q2"];
+    let generation = 0;
+    let attempts = 0;
+    let fail = true;
+    const chat = state({
+      digest: openDigest({ waiting: 2, backlog: 2 }),
+      attentionLoaded: true,
+    });
+    const { runtime, command } = setup({
+      chat,
+      waitingCount: () => 2,
+      batchMembers: () => members,
+      attentionGeneration: () => generation,
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        if (fail) throw new Error("timeout");
+        return snapshot({
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          fingerprint: "fp-x",
+        });
+      },
+    });
+    await runtime.refresh("away");
+    await settle();
+    expect(attempts).toBe(1);
+    expect(chat.digest?.fingerprint).toBe("fp-open");
+
+    // A complete replacement retires the shown card and revokes its bound
+    // failed retry; an ordinary reconnect must not open the new batch.
+    members = ["x1", "x2"];
+    generation = 1;
+    fail = false;
+    runtime.retireCard();
+    chat.digest = null;
+    runtime.recheckQualification();
+    await settle();
+    expect(attempts).toBe(1);
+    expect(chat.digest).toBeNull();
+    runtime.connectionChanged(true);
+    await settle();
+    expect(attempts).toBe(1);
+    expect(chat.digest).toBeNull();
+    expect(command).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a queued ask bound to its own members when only part of its batch leaves", async () => {
+    let members = ["q1", "q2"];
+    let generation = 0;
+    let release!: (value: DigestSnapshotResult) => void;
+    let attempts = 0;
+    const chat = state({ attentionLoaded: true });
+    const { runtime } = setup({
+      chat,
+      waitingCount: () => members.length,
+      batchMembers: () => members,
+      attentionGeneration: () => generation,
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        if (attempts === 1) {
+          return new Promise<DigestSnapshotResult>((resolve) => {
+            release = resolve;
+          });
+        }
+        return snapshot({
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          fingerprint: "fp-asked",
+        });
+      },
+    });
+    const first = runtime.refresh("away");
+    await Promise.resolve();
+    // A complete calibration grows the batch to four members; the queued ask
+    // records all four, then only the original two leave.
+    members = ["q1", "q2", "x1", "x2"];
+    generation = 1;
+    runtime.recheckQualification();
+    void runtime.refresh("asked");
+    expect(attempts).toBe(1);
+    members = ["x1", "x2"];
+    generation = 2;
+    runtime.recheckQualification();
+    release(snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-a" }));
+    await first;
+    await settle();
+    expect(attempts).toBe(2);
+    expect(chat.digest?.fingerprint).toBe("fp-asked");
+    expect(chat.digest?.trigger).toBe("asked");
+    expect(chat.digest?.members).toEqual(["x1", "x2"]);
+  });
+
+  it("revokes a queued ask on its own full replacement even if its members return", async () => {
+    let members = ["q1", "q2"];
+    let generation = 0;
+    let release!: (value: DigestSnapshotResult) => void;
+    let attempts = 0;
+    const chat = state({ attentionLoaded: true });
+    const { runtime } = setup({
+      chat,
+      waitingCount: () => members.length,
+      batchMembers: () => members,
+      attentionGeneration: () => generation,
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        if (attempts === 1) {
+          return new Promise<DigestSnapshotResult>((resolve) => {
+            release = resolve;
+          });
+        }
+        return snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-new" });
+      },
+    });
+    const first = runtime.refresh("away");
+    await Promise.resolve();
+    // The first qualification is revoked by q -> x while its read still holds
+    // the transport; the real ask for x is queued independently.
+    members = ["x1", "x2"];
+    generation = 1;
+    runtime.recheckQualification();
+    void runtime.refresh("asked");
+    // x -> y is a full replacement of the queued ask's own members, so it is
+    // revoked permanently even when x returns before the first read lands.
+    members = ["y1", "y2"];
+    generation = 2;
+    runtime.recheckQualification();
+    members = ["x1", "x2"];
+    generation = 3;
+    runtime.recheckQualification();
+    release(snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-a" }));
+    await first;
+    await settle();
+    expect(attempts).toBe(1);
+    expect(chat.digest).toBeNull();
+  });
+
+  it("parks a queued ask behind a background refresh across an unconfirmed generation", async () => {
+    const members = ["q1", "q2"];
+    let generation = 0;
+    let waiting = 2;
+    let unknown = 0;
+    let release!: (value: DigestSnapshotResult) => void;
+    let attempts = 0;
+    const chat = state({
+      digest: openDigest({ waiting: 2, backlog: 2 }),
+      attentionLoaded: true,
+    });
+    const { runtime } = setup({
+      chat,
+      waitingCount: () => waiting,
+      unknownWaitingCount: () => unknown,
+      batchMembers: () => members,
+      attentionGeneration: () => generation,
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        if (attempts === 1) {
+          return new Promise<DigestSnapshotResult>((resolve) => {
+            release = resolve;
+          });
+        }
+        return snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-q" });
+      },
+    });
+    const first = runtime.refresh("refresh");
+    await Promise.resolve();
+    void runtime.refresh("asked");
+    generation = 1;
+    waiting = 0;
+    unknown = 2;
+    runtime.recheckQualification();
+    release(snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-old" }));
+    await first;
+    await settle();
+    expect(attempts).toBe(1);
+    generation = 2;
+    waiting = 2;
+    unknown = 0;
+    runtime.recheckQualification();
+    await settle();
+    expect(attempts).toBe(2);
+    expect(chat.digest?.fingerprint).toBe("fp-q");
+    expect(chat.digest?.trigger).toBe("asked");
+  });
+
+  it("keeps the newer explicit ask title over an older parked away trigger", async () => {
+    const members = ["q1", "q2"];
+    let generation = 0;
+    let waiting = 2;
+    let unknown = 0;
+    let releaseA!: (value: DigestSnapshotResult) => void;
+    let releaseB!: (value: DigestSnapshotResult) => void;
+    let attempts = 0;
+    const chat = state({ attentionLoaded: true });
+    const { runtime } = setup({
+      chat,
+      waitingCount: () => waiting,
+      unknownWaitingCount: () => unknown,
+      batchMembers: () => members,
+      attentionGeneration: () => generation,
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        if (attempts === 1) {
+          return new Promise<DigestSnapshotResult>((resolve) => {
+            releaseA = resolve;
+          });
+        }
+        if (attempts === 2) {
+          return new Promise<DigestSnapshotResult>((resolve) => {
+            releaseB = resolve;
+          });
+        }
+        return snapshot({
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          fingerprint: "fp-away-again",
+        });
+      },
+    });
+    const first = runtime.refresh("away");
+    await Promise.resolve();
+    generation = 1;
+    waiting = 0;
+    unknown = 2;
+    releaseA(snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-old-away" }));
+    await first;
+    await settle();
+    // The old away answer is parked across the unconfirmed generation.
+    expect(attempts).toBe(1);
+    expect(chat.digest).toBeNull();
+
+    // A real progress ask for the same batch starts a frozen read; the table
+    // confirms while it is on the wire.
+    const asked = runtime.refresh("asked");
+    await Promise.resolve();
+    expect(attempts).toBe(2);
+    generation = 2;
+    waiting = 2;
+    unknown = 0;
+    runtime.recheckQualification();
+    await settle();
+    expect(attempts).toBe(2);
+    releaseB(snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-asked" }));
+    await asked;
+    await settle();
+    expect(attempts).toBe(2);
+    expect(chat.digest?.fingerprint).toBe("fp-asked");
+    expect(chat.digest?.trigger).toBe("asked");
+    expect(chat.digest?.members).toEqual(["q1", "q2"]);
+  });
+
+  for (const deliverBefore of [true, false]) {
+    it(`keeps a new-batch ask across the old hidden card (${deliverBefore ? "answer-first" : "table-first"})`, async () => {
+      let members = ["q1", "q2"];
+      let generation = 0;
+      let waiting = 0;
+      let unknown = 2;
+      let release!: (value: DigestSnapshotResult) => void;
+      let attempts = 0;
+      const chat = state({
+        digest: openDigest({ waiting: 2, backlog: 2 }),
+        attentionLoaded: true,
+      });
+      const { runtime } = setup({
+        chat,
+        waitingCount: () => waiting,
+        unknownWaitingCount: () => unknown,
+        batchMembers: () => members,
+        attentionGeneration: () => generation,
+        reply: (name) => {
+          if (name !== "digest_snapshot") return undefined;
+          attempts += 1;
+          if (attempts === 1) {
+            return new Promise<DigestSnapshotResult>((resolve) => {
+              release = resolve;
+            });
+          }
+          return snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-x" });
+        },
+      });
+      members = ["x1", "x2"];
+      generation = 1;
+      const asked = runtime.refresh("asked");
+      await Promise.resolve();
+      expect(attempts).toBe(1);
+      expect(chat.digest).toBeNull();
+      if (!deliverBefore) {
+        waiting = 2;
+        unknown = 0;
+        generation = 2;
+        runtime.recheckQualification();
+        await settle();
+      }
+      release(snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-x" }));
+      await asked;
+      await settle();
+      if (deliverBefore) {
+        waiting = 2;
+        unknown = 0;
+        generation = 2;
+        runtime.recheckQualification();
+        await settle();
+      }
+      expect(chat.digest?.fingerprint).toBe("fp-x");
+      expect(chat.digest?.trigger).toBe("asked");
+      expect(chat.digest?.members).toEqual(["x1", "x2"]);
+      expect(attempts).toBe(deliverBefore ? 2 : 1);
+    });
+  }
+
+  it("keeps a new-batch away return across the old hidden card until the table confirms", async () => {
+    let members = ["q1", "q2"];
+    let generation = 0;
+    let waiting = 0;
+    let unknown = 2;
+    let attempts = 0;
+    const chat = state({
+      digest: openDigest({ waiting: 2, backlog: 2 }),
+      attentionLoaded: true,
+    });
+    const { runtime } = setup({
+      chat,
+      waitingCount: () => waiting,
+      unknownWaitingCount: () => unknown,
+      batchMembers: () => members,
+      attentionGeneration: () => generation,
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        return snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-x" });
+      },
+    });
+    members = ["x1", "x2"];
+    generation = 1;
+    await runtime.refresh("away");
+    await settle();
+    expect(attempts).toBe(0);
+    expect(chat.digest).toBeNull();
+    waiting = 2;
+    unknown = 0;
+    generation = 2;
+    runtime.recheckQualification();
+    await settle();
+    expect(attempts).toBe(1);
+    expect(chat.digest?.fingerprint).toBe("fp-x");
+    expect(chat.digest?.members).toEqual(["x1", "x2"]);
+  });
+
+  it("defers a shown card's background refresh while the projection is stale", async () => {
+    let members = ["q1", "q2"];
+    let generation = 0;
+    let attempts = 0;
+    const chat = state({
+      digest: openDigest({ waiting: 2, backlog: 2 }),
+      attentionLoaded: true,
+    });
+    const { runtime } = setup({
+      chat,
+      waitingCount: () => 2,
+      batchMembers: () => members,
+      attentionGeneration: () => generation,
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        return snapshot({
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          fingerprint: "fp-fresh",
+        });
+      },
+    });
+    runtime.connectionChanged(false);
+    await runtime.refresh("refresh");
+    await settle();
+    expect(attempts).toBe(0);
+    expect(chat.digest?.fingerprint).toBe("fp-open");
+
+    // A fresh projection of the same batch releases the deferred refresh once.
+    generation = 1;
+    runtime.recheckQualification();
+    await settle();
+    expect(attempts).toBe(1);
+    expect(chat.digest?.fingerprint).toBe("fp-fresh");
+
+    // A replaced batch clears the deferred refresh instead of reading old q.
+    runtime.connectionChanged(false);
+    await runtime.refresh("refresh");
+    await settle();
+    expect(attempts).toBe(1);
+    members = ["x1", "x2"];
+    generation = 2;
+    runtime.recheckQualification();
+    await settle();
+    expect(attempts).toBe(1);
   });
 });
 

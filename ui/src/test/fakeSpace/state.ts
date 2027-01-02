@@ -113,6 +113,9 @@ function createFakeSpaceState(
     deferSubscribeSnapshot: false,
     // The gates a test holds one command behind, by name, until it releases them.
     holds: {} as Record<string, Promise<void>[]>,
+    // Gates that hold an evaluated answer before delivery, so a test can make
+    // the Space compute an older count and then deliver it after a newer fact.
+    resultHolds: {} as Record<string, Promise<void>[]>,
     // A command the Space refuses, with the error it answers. A test sets one to
     // see what the page does when the Space says no.
     refuse: {} as Record<string, unknown>,
@@ -172,6 +175,7 @@ function createFakeSpaceState(
       space.sent = [];
       space.timeouts = {};
       space.holds = {};
+      space.resultHolds = {};
       resetPages(space);
       resetChats(space);
       resetBoardTask(space);
@@ -283,6 +287,16 @@ function createFakeSpaceState(
         release = resolve;
       });
       space.holds[name] = [...(space.holds[name] ?? []), gate];
+      return release;
+    },
+    // Holds the next evaluated answer of one command until the test releases
+    // it, so the Space has already computed it from the older state.
+    holdCommandResult(name: string): () => void {
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      space.resultHolds[name] = [...(space.resultHolds[name] ?? []), gate];
       return release;
     },
     // Lets the held memory read at `which` answer, counted from the oldest.

@@ -199,12 +199,14 @@ interface TriggerQualification {
   trigger: DigestTrigger | "refresh";
   members: string[];
   generation: number;
+  epoch: number;
   revoked: boolean;
 }
 
 interface PendingQualification {
   trigger: DigestTrigger;
   members: string[];
+  epoch: number;
   revoked: boolean;
 }
 
@@ -226,6 +228,10 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   // The original qualification of a failed away read kept for a retry. A
   // complete replacement revokes it instead of opening the new batch.
   let pendingAwayQualification: TriggerQualification | null = null;
+  // A background refresh that arrived while the projection was stale waits for
+  // the fresh projection instead of re-reading the pre-disconnect batch.
+  let pendingBackgroundRefresh = false;
+  let inflightBackgroundRefresh = false;
   // A cold-start away/asked trigger parked until the first attention
   // projection binds the batch identity.
   let pendingFirstTrigger: DigestTrigger | null = null;
@@ -254,14 +260,24 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     pendingFirstTrigger = null;
     pendingQualification = null;
     inflightQualification = null;
+    pendingBackgroundRefresh = false;
   }
 
   function retireCard(): void {
     epoch += 1;
     nextTrigger = null;
-    pendingAwayQualification = null;
+    // A failed away retry is bound to the retired batch and is revoked with
+    // it. Only an unbound return waiting for a fresh projection survives, so
+    // an ordinary reconnect can open the new batch (Z6) but never replay a
+    // failed qualification against a batch it never described.
+    if (pendingAwayQualification !== null) {
+      pendingAwayRefresh = false;
+      pendingAwayQualification = null;
+      awaitingGeneration = null;
+    }
     pendingQualification = null;
     inflightQualification = null;
+    pendingBackgroundRefresh = false;
   }
 
   // An open card may keep its last actionable item after the backlog falls
@@ -276,7 +292,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   function parkQualification(trigger: DigestTrigger | "refresh", members: readonly string[]): void {
     if (trigger === "refresh") return;
     if (pendingQualification === null || trigger === "asked") {
-      pendingQualification = { trigger, members: [...members], revoked: false };
+      pendingQualification = { trigger, members: [...members], epoch, revoked: false };
     }
   }
 
@@ -342,6 +358,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
             trigger,
             members: [...deps.batchMembers()],
             generation: deps.attentionGeneration(),
+            epoch: requestEpoch,
             revoked: false,
           };
     if (qualification !== null) inflightQualification = qualification;
@@ -388,7 +405,11 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       // calibration that replaced every member of the projection this read
       // described revokes the trigger; an unconfirmed replacement cannot be
       // painted under the old answer either.
-      if (inflightQualification !== qualification || qualification.revoked) {
+      if (
+        inflightQualification !== qualification ||
+        qualification.revoked ||
+        qualification.epoch !== epoch
+      ) {
         return;
       }
       if (projectionStale) {
@@ -412,6 +433,11 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     if (trigger === "away") {
       pendingAwayRefresh = false;
       pendingAwayQualification = null;
+    }
+    if (trigger === "asked") {
+      pendingAwayRefresh = false;
+      pendingAwayQualification = null;
+      awaitingGeneration = null;
     }
     if (
       (deps.chat.attentionLoaded && localBacklog() < 2) ||
@@ -456,6 +482,38 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   }
 
   async function refresh(trigger: DigestTrigger | "refresh"): Promise<void> {
+    let clearedForTrigger = false;
+    if (trigger === "refresh") {
+      // A shown card's background refresh must not re-read the pre-disconnect
+      // batch while the projection is stale; run once the fresh projection
+      // lands (or drop it if that projection replaced the batch).
+      if (projectionStale) {
+        pendingBackgroundRefresh = true;
+        return;
+      }
+    } else {
+      pendingBackgroundRefresh = false;
+      const current = deps.chat.digest;
+      if (
+        deps.chat.attentionLoaded &&
+        current !== null &&
+        digestBatchReplaced(current.members, deps.batchMembers())
+      ) {
+        // This explicit trigger belongs to the current batch, not to a hidden
+        // old card whose recorded members are all gone: retire the old card
+        // and its own triggers before binding this one so its epoch cannot
+        // cancel the new read. The store write may land on the next flush, so
+        // this synchronous path also treats the card as already gone.
+        retireCard();
+        deps.updateChat({ digest: null });
+        clearedForTrigger = true;
+      }
+      if (trigger === "asked" && pendingQualification?.trigger === "away") {
+        // A newer explicit progress ask outranks an older parked automatic
+        // return for the same batch.
+        pendingQualification = null;
+      }
+    }
     if (trigger !== "refresh") {
       const loaded = untrack(() => deps.chat.attentionLoaded);
       if (!loaded) {
@@ -488,19 +546,20 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       // needs no Model or command at all.
       const backlog = localBacklog();
       if (deps.chat.attentionLoaded && backlog < 2) {
+        const currentCard = clearedForTrigger ? null : deps.chat.digest;
         if (unknownAffectsThreshold()) {
-          if (deps.chat.digest === null) {
+          if (currentCard === null) {
             rememberQualification(trigger);
           }
           return;
         }
         pendingAwayRefresh = false;
         pendingAwayQualification = null;
-        if (keepLast(deps.chat.digest)) {
+        if (keepLast(currentCard)) {
           keepCard(trigger);
           return;
         }
-        if (deps.chat.digest !== null) {
+        if (currentCard !== null) {
           retireBatch();
           deps.updateChat({ digest: null });
         }
@@ -534,31 +593,53 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       // A refresh that arrives while a read is on its way runs once after it;
       // an explicit open outranks the refresh it interrupted. A queued open
       // keeps its own original qualification so a replaced batch cannot be
-      // opened by the trigger that waited behind the first read.
-      if (nextTrigger === null || trigger !== "refresh") {
-        nextTrigger = {
-          trigger,
-          members: trigger === "refresh" ? [] : [...deps.batchMembers()],
-          generation: deps.attentionGeneration(),
-          revoked: false,
-        };
+      // opened by the trigger that waited behind the first read. A newer
+      // explicit progress ask outranks an automatic away queued before it.
+      if (trigger === "refresh") {
+        if (inflightBackgroundRefresh) return;
+        if (nextTrigger === null || nextTrigger.trigger === "refresh") {
+          nextTrigger = {
+            trigger: "refresh",
+            members: [],
+            generation: deps.attentionGeneration(),
+            epoch,
+            revoked: false,
+          };
+        }
+        return;
+      }
+      const queued: TriggerQualification = {
+        trigger,
+        members: [...deps.batchMembers()],
+        generation: deps.attentionGeneration(),
+        epoch,
+        revoked: false,
+      };
+      if (trigger === "asked" || nextTrigger === null || nextTrigger.trigger !== "asked") {
+        nextTrigger = queued;
       }
       return;
     }
     inflight = true;
+    inflightBackgroundRefresh = trigger === "refresh";
     try {
       await runRefresh(trigger);
     } finally {
       inflight = false;
+      inflightBackgroundRefresh = false;
       inflightQualification = null;
       const queued = nextTrigger;
       nextTrigger = null;
       if (queued !== null) {
         if (queued.trigger === "refresh") {
           void refresh("refresh");
-        } else if (queued.revoked || qualificationReplaced(queued)) {
-          // The queued trigger's original projection was replaced while it
+        } else if (queued.revoked || queued.epoch !== epoch) {
+          // The queued trigger's own projection was fully replaced while it
           // waited; revoke it instead of opening a card for the new batch.
+        } else if (qualificationReplaced(queued)) {
+          if (deps.unknownWaitingCount() > 0) {
+            parkQualification(queued.trigger, queued.members);
+          }
         } else if (qualificationUncertainGeneration(queued)) {
           parkQualification(queued.trigger, queued.members);
         } else {
@@ -778,6 +859,13 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     // While the held projection predates a disconnect, a parked trigger must
     // wait for the fresh projection instead of re-reading the stale batch.
     if (projectionStale) return;
+    if (pendingBackgroundRefresh) {
+      pendingBackgroundRefresh = false;
+      const current = deps.chat.digest;
+      if (current !== null && !digestBatchReplaced(current.members, deps.batchMembers())) {
+        void refresh("refresh");
+      }
+    }
     if (pendingFirstTrigger !== null && deps.chat.attentionLoaded) {
       const trigger = pendingFirstTrigger;
       pendingFirstTrigger = null;
@@ -789,6 +877,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       if (qualification !== null) {
         if (
           qualification.revoked ||
+          qualification.epoch !== epoch ||
           (qualificationReplaced(qualification) && deps.unknownWaitingCount() === 0)
         ) {
           pendingAwayRefresh = false;
@@ -824,21 +913,28 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
         return;
       }
     }
+    // Each trigger keeps its own members and revocation: a full replacement
+    // observed on any complete projection permanently revokes it, without
+    // borrowing the in-flight read's conclusion for a newer queued trigger.
     if (inflightQualification !== null) {
       if (qualificationReplaced(inflightQualification) && deps.unknownWaitingCount() === 0) {
         inflightQualification.revoked = true;
         inflightQualification = null;
-        pendingQualification = null;
-        if (nextTrigger !== null && nextTrigger.trigger !== "refresh") {
-          nextTrigger.revoked = true;
-        }
+      }
+    }
+    if (nextTrigger !== null && nextTrigger.trigger !== "refresh" && !nextTrigger.revoked) {
+      if (
+        nextTrigger.epoch !== epoch ||
+        (qualificationReplaced(nextTrigger) && deps.unknownWaitingCount() === 0)
+      ) {
+        nextTrigger.revoked = true;
       }
     }
     if (pendingQualification === null) return;
     if (unknownAffectsThreshold()) return;
     const pending = pendingQualification;
     pendingQualification = null;
-    if (pending.revoked || qualificationReplaced(pending)) return;
+    if (pending.revoked || pending.epoch !== epoch || qualificationReplaced(pending)) return;
     if (localBacklog() >= 2) void refresh(pending.trigger);
   }
 
