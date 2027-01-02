@@ -2571,9 +2571,13 @@ async fn auto_review_ask_or_refusal_word_keeps_the_card_and_error_falls_back() {
             ),
             verdict("ask", "the request did not name this file"),
             text("done"),
-            // A second run gets a decision word outside the two contracted
+            // A second run replays the first run's external MCP trace and
+            // inherits its external taint, so its read from the untrusted
+            // server is reviewed too; the review-only allow runs it. Its
+            // write then gets a decision word outside the two contracted
             // values: it must ask the User rather than fall back to Allow.
             tool("mcp__docs__read_issue", json!({})),
+            verdict("allow", "the inherited taint still lets the read run"),
             tool(
                 "write_file",
                 json!({"path": "notes.txt", "content": "from outside again"}),
@@ -2611,6 +2615,7 @@ async fn auto_review_ask_or_refusal_word_keeps_the_card_and_error_falls_back() {
     );
     wait_status(&mut local.socket, run, "waiting").await;
     let approval = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(approval["tool"], "write_file");
     assert_eq!(approval["reason"], "review");
     assert_eq!(
         approval["review_reason"],
@@ -2640,12 +2645,37 @@ async fn auto_review_ask_or_refusal_word_keeps_the_card_and_error_falls_back() {
     );
     wait_status(&mut local.socket, refused, "waiting").await;
     let approval = approval_for_run(&mut local.socket, refused).await;
+    assert_eq!(approval["tool"], "write_file");
     assert_eq!(approval["reason"], "review");
     assert_eq!(
         approval["review_reason"],
         json!("the reviewer refused this write")
     );
-    assert_eq!(review_requests(&recorded).len(), 2);
+    let reviews = review_requests(&recorded);
+    assert_eq!(
+        reviews.len(),
+        3,
+        "the second Run reviews its inherited-taint MCP read, then its write"
+    );
+    let review_actions: Vec<String> = reviews
+        .iter()
+        .map(|request| {
+            request["messages"]
+                .as_array()
+                .and_then(|messages| messages.last())
+                .and_then(|message| message["content"].as_str())
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect();
+    assert!(
+        review_actions[1].contains("Action: tool \"read_issue\" of MCP server \"docs\""),
+        "the inherited taint reviews the second Run's MCP read: {review_actions:?}"
+    );
+    assert!(
+        review_actions[2].contains("Action: tool \"write_file\""),
+        "the denied decision word reviews the second Run's write: {review_actions:?}"
+    );
     decide_approval(
         &mut local.socket,
         id_of(&approval["approval"]),

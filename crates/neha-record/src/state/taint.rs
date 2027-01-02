@@ -16,12 +16,15 @@
 //! hard card on allowed Local work.
 
 use neha::id::Id;
+use neha::seq::Seq;
 use neha::time::Timestamp;
 use serde_json::Value;
 
-use crate::state::{ActionView, ColdAccess, ColdStore, RunView};
-use crate::store::read::SubagentQuery;
-use crate::store::{ProjectedStore, StoreReader};
+use crate::state::{ActionView, ColdAccess, ColdStore, RunView, StateCollections as _};
+use crate::store::read::{
+    ConversationUserRunsQuery, HistoryRequest, HistorySnapshot, SubagentQuery,
+};
+use crate::store::{ProjectedStore, StoreError, StoreReader};
 
 /// Returns the command identifier a Watcher trigger Run records for one fire.
 ///
@@ -340,6 +343,333 @@ pub struct RunTaint {
     pub external: bool,
 }
 
+/// Maximum number of prior terminal Runs whose tool traces are replayed into
+/// a new Run of the same Bot Conversation.
+pub const PRIOR_RUN_TRACE_LIMIT: usize = 4;
+
+/// Maximum number of prior terminal Runs read before filtering for traces.
+const PRIOR_RUN_TRACE_QUERY_LIMIT: usize = 8;
+
+/// Maximum number of prior Actions replayed across all prior Runs.
+pub const MAX_PRIOR_ACTIONS: usize = 256;
+
+/// Maximum characters of one prior Action's result replayed into context.
+pub const MAX_PRIOR_ACTION_OUTPUT_CHARS: usize = 4_000;
+
+/// Character budget for one prior Action's arguments replayed into context.
+/// Larger arguments keep valid JSON and point at the Record; escaping the
+/// preview may put the serialized result slightly over this budget.
+pub const MAX_PRIOR_ACTION_ARGUMENTS_CHARS: usize = 1_000;
+
+/// Maximum rendered characters across all prior tool traces in one prompt.
+/// Individual limits still apply; this bounds their total cost.
+pub const MAX_PRIOR_TRACE_CHARS: usize = 32_000;
+
+/// Factual warning attached to a prior Action whose result is unknown.
+pub const PRIOR_UNKNOWN_ACTION_NOTE: &str =
+    "This action's result is unknown. Inspect the current state before retrying it.";
+
+/// One prior terminal Run of the same Bot Conversation, with its projected
+/// Actions and results. The final Bot reply is already a Message in the Chat
+/// history; this carries the tool work that happened before that reply.
+#[derive(Clone, Debug)]
+pub struct PriorRunToolTrace {
+    /// The prior terminal Run with its bounded projected Actions.
+    pub run: RunView,
+}
+
+/// Loads bounded tool traces of prior terminal Runs in the same Bot
+/// Conversation (same Chat or Thread), shared across Acting Users.
+///
+/// This loader is fail-closed: a missing Thread for a Group, a missing Run, or
+/// an unreadable prior Run contributes nothing.
+pub async fn load_prior_tool_traces(
+    store: &dyn crate::store::RecordBackend,
+    snapshot: &HistorySnapshot,
+) -> Vec<PriorRunToolTrace> {
+    load_tool_traces(&store.reader(), snapshot, false)
+        .await
+        .unwrap_or_default()
+}
+
+/// Loads bounded tool traces of terminal Runs in the same Bot Conversation,
+/// including the snapshot's own Run when it is terminal.
+///
+/// A post-run background compaction uses this so its summary covers the same
+/// terminal Runs the next prompt would otherwise replay, rather than dropping
+/// the traces of Runs whose replies the summary replaces.
+pub async fn load_post_run_tool_traces(
+    store: &dyn crate::store::RecordBackend,
+    snapshot: &HistorySnapshot,
+) -> Vec<PriorRunToolTrace> {
+    load_tool_traces(&store.reader(), snapshot, true)
+        .await
+        .unwrap_or_default()
+}
+
+/// Whether a Run belongs to the Automation lineage (an Automation itself or a
+/// Schedule-derived child), whose prompt never inherits prior conversation
+/// tool traces.
+fn automation_lineage(run: &RunView) -> bool {
+    run.origin == neha::record::RunOrigin::Automation
+        || run.origin_automation.is_some()
+        || run.automation.is_some()
+}
+
+/// Loads bounded prior tool traces from an already-open record reader.
+///
+/// This is the single authority for which prior Runs replay into one
+/// Conversation, including the automation lineage gate, the compaction
+/// boundary, the Action/character budgets, and the newest-Runs cap. The
+/// taint cold path calls it directly so it shares exactly the same selection
+/// and trimming as the prompt.
+pub(crate) async fn load_tool_traces(
+    reader: &StoreReader,
+    snapshot: &HistorySnapshot,
+    include_current: bool,
+) -> Result<Vec<PriorRunToolTrace>, StoreError> {
+    let Some(current_run) = snapshot.run(snapshot.run) else {
+        return Ok(Vec::new());
+    };
+    if current_run.subagent.is_some() || (!include_current && automation_lineage(current_run)) {
+        return Ok(Vec::new());
+    }
+    let thread = current_run.thread_id.or_else(|| {
+        snapshot
+            .message(current_run.message)
+            .and_then(|message| message.thread_id)
+    });
+    if snapshot.group && thread.is_none() {
+        return Ok(Vec::new());
+    }
+    let compaction_cutoff = snapshot
+        .compactions
+        .iter()
+        .find(|view| {
+            view.bot == snapshot.bot && view.thread == thread && view.up_to_seq < snapshot.cutoff
+        })
+        .map_or(Seq::ZERO, |view| view.up_to_seq);
+    let batch = reader
+        .conversation_user_trace_runs(ConversationUserRunsQuery {
+            chat: snapshot.chat,
+            bot: snapshot.bot,
+            thread,
+            acting: None,
+            before_seq: snapshot.cutoff,
+            limit: PRIOR_RUN_TRACE_QUERY_LIMIT,
+            include_handoff_origins: true,
+        })
+        .await?;
+    let candidates: Vec<_> = batch
+        .runs
+        .into_iter()
+        .filter(|item| {
+            item.run.subagent.is_none()
+                && (include_current || item.run.id != current_run.id)
+                && item.run.thread_id == thread
+                && item.run.status.is_terminal()
+                && !item.run.quiet
+                && matches!(
+                    item.run.origin,
+                    neha::record::RunOrigin::User
+                        | neha::record::RunOrigin::BoardTask
+                        | neha::record::RunOrigin::ProcessEvent
+                        | neha::record::RunOrigin::SubagentDelivery
+                )
+                && trace_anchor_for_run(&item.run, snapshot) > compaction_cutoff
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let candidate_ids: Vec<Id> = candidates.iter().map(|item| item.run.id).collect();
+    let batch = reader.run_traces(&candidate_ids, MAX_PRIOR_ACTIONS).await?;
+    let mut details: std::collections::HashMap<Id, RunView> = batch
+        .runs
+        .into_iter()
+        .map(|detail| (detail.run.id, detail.run))
+        .collect();
+    let mut traces = Vec::new();
+    for item in candidates {
+        // The global Action cap means no Run needs more than its newest
+        // `MAX_PRIOR_ACTIONS` actions loaded; the read stays bounded even for
+        // a Run with a very large action record.
+        let Some(run) = details.remove(&item.run.id) else {
+            continue;
+        };
+        if run.actions.is_empty() {
+            continue;
+        }
+        traces.push(PriorRunToolTrace { run });
+        if traces.len() >= PRIOR_RUN_TRACE_LIMIT {
+            break;
+        }
+    }
+    traces.sort_by_key(|trace| trace.run.seq);
+    Ok(trim_prior_tool_traces(traces))
+}
+
+/// Returns the visible Chat cursor that anchors one terminal Run's tool
+/// trace for compaction: its reply Message when it has one, otherwise when
+/// it finished. A summary covers the Run exactly when this cursor is at or
+/// below the summary boundary.
+pub fn prior_trace_anchor_seq(trace: &PriorRunToolTrace, snapshot: &HistorySnapshot) -> Seq {
+    trace_anchor_for_run(&trace.run, snapshot)
+}
+
+fn trace_anchor_for_run(run: &RunView, snapshot: &HistorySnapshot) -> Seq {
+    run.reply
+        .and_then(|reply| snapshot.message(reply))
+        .map_or_else(|| run.usage_seq.max(run.seq), |message| message.seq)
+}
+
+/// Keeps the most recent bounded Actions across the selected prior Runs,
+/// respecting both the Action count and the total rendered-character budget.
+pub fn trim_prior_tool_traces(traces: Vec<PriorRunToolTrace>) -> Vec<PriorRunToolTrace> {
+    let mut remaining_actions = MAX_PRIOR_ACTIONS;
+    let mut remaining_chars = MAX_PRIOR_TRACE_CHARS;
+    let mut kept_any = false;
+    let mut kept_traces = Vec::new();
+    for mut trace in traces.into_iter().rev() {
+        if remaining_actions == 0 {
+            break;
+        }
+        let mut kept_actions = Vec::new();
+        for action in trace.run.actions.iter().rev() {
+            if kept_actions.len() >= remaining_actions {
+                break;
+            }
+            let cost = prior_action_char_cost(action);
+            if kept_any && cost > remaining_chars {
+                break;
+            }
+            remaining_chars = remaining_chars.saturating_sub(cost);
+            kept_any = true;
+            kept_actions.push(action.clone());
+        }
+        kept_actions.reverse();
+        remaining_actions -= kept_actions.len();
+        if !kept_actions.is_empty() {
+            trace.run.actions = kept_actions;
+            kept_traces.push(trace);
+        }
+    }
+    kept_traces.reverse();
+    kept_traces
+}
+
+/// The rendered-character cost of one replayed Action, including its call and
+/// result wrappers.
+fn prior_action_char_cost(action: &ActionView) -> usize {
+    bounded_prior_arguments(action).chars().count()
+        + prior_action_result_text(action).chars().count()
+        + 64
+}
+
+/// The arguments text one prior Action contributes. Oversized arguments keep
+/// valid JSON and point the Model at the complete Record entry.
+pub fn bounded_prior_arguments(action: &ActionView) -> String {
+    let serialized = serde_json::to_string(&action.arguments).unwrap_or_else(|_| "null".to_owned());
+    if serialized.chars().count() <= MAX_PRIOR_ACTION_ARGUMENTS_CHARS {
+        return serialized;
+    }
+    let preview: String = serialized
+        .chars()
+        .take(MAX_PRIOR_ACTION_ARGUMENTS_CHARS.saturating_sub(80))
+        .collect();
+    serde_json::json!({
+        "_note": "arguments clipped; the full call remains in the Record",
+        "preview": preview,
+    })
+    .to_string()
+}
+
+/// The text the Model reads for one finished action.
+///
+/// The same rule the loop uses when it records a result: a successful action
+/// yields its output, and a failed one yields its reason with any extra output
+/// after it.
+pub fn action_result_text(action: &ActionView) -> String {
+    match action.status {
+        neha::record::ActionStatus::Succeeded => action.output.clone(),
+        neha::record::ActionStatus::Failed
+        | neha::record::ActionStatus::TimedOut
+        | neha::record::ActionStatus::Unknown => {
+            let reason = action
+                .error
+                .clone()
+                .unwrap_or_else(|| "the action failed".to_owned());
+            if action.output.trim() == reason.trim() {
+                reason
+            } else {
+                format!("{reason}\n{}", action.output)
+            }
+        }
+    }
+}
+
+/// The result text one prior Action contributes to the next Run's history.
+pub fn prior_action_result_text(action: &ActionView) -> String {
+    let mut text = action_result_text(action);
+    if action.status == neha::record::ActionStatus::Unknown {
+        text.push_str("\n\n");
+        text.push_str(PRIOR_UNKNOWN_ACTION_NOTE);
+    }
+    clip_prior_action_output(text)
+}
+
+/// Clips one prior tool result while pointing to the complete Record entry.
+fn clip_prior_action_output(text: String) -> String {
+    if text.chars().count() <= MAX_PRIOR_ACTION_OUTPUT_CHARS {
+        return text;
+    }
+    let mut clipped: String = text.chars().take(MAX_PRIOR_ACTION_OUTPUT_CHARS).collect();
+    clipped.push_str("\n[... prior action output clipped; the full result remains in the Record]");
+    clipped
+}
+
+/// Derives the two-level taint inherited from replayed prior tool traces,
+/// fail-closed: only an explicit `Some(false)` proves a level clean.
+pub fn prior_trace_taint(traces: &[PriorRunToolTrace]) -> RunTaint {
+    let mut taint = RunTaint::default();
+    for trace in traces {
+        if trace.run.tainted != Some(false) {
+            taint.tainted = true;
+        }
+        if trace.run.external_taint != Some(false) {
+            taint.external = true;
+        }
+    }
+    taint
+}
+
+/// Raises an active Run's Hot taint projection to the levels inherited from
+/// replayed prior tool traces and records that prior-trace inheritance has
+/// been resolved for the Run (including a clean result). Levels only rise,
+/// never fall, and the Run's end persists them through the Recorder.
+pub fn inherit_run_taint(state: crate::state::StateRef<'_>, run: Id, inherited: RunTaint) {
+    record_prior_trace_taint(state, run, inherited);
+}
+
+/// Writes a resolved prior-trace taint result into Hot state: raises the
+/// levels it taints and marks the Run's prior-trace inheritance resolved so
+/// later scans do not cold-read the record again.
+fn record_prior_trace_taint(state: crate::state::StateRef<'_>, run: Id, inherited: RunTaint) {
+    let Ok(mut guard) = state.write() else {
+        return;
+    };
+    let Some(view) = guard.runs.get_mut(&run) else {
+        return;
+    };
+    if inherited.tainted {
+        view.tainted = Some(true);
+    }
+    if inherited.external {
+        view.external_taint = Some(true);
+    }
+    guard.insert_prior_trace_taint_resolved(run);
+}
+
 /// The prior turns one Subagent continuation reads in its private history.
 struct SubagentTurns {
     chat: Id,
@@ -362,6 +692,16 @@ struct ColdTransferCheck {
     fallback_outside: bool,
 }
 
+/// The prior conversation tool traces whose inherited taint the record must
+/// resolve for one active Run.
+struct PriorTraceCheck {
+    request: HistoryRequest,
+    /// Only compactions committed at or before this cursor predate the Run;
+    /// a compaction this Run itself committed must not hide the traces it
+    /// already inherited.
+    started: Seq,
+}
+
 /// The evidence a Hot scan could not decide and the record must answer.
 struct ColdTaint {
     /// Consumed deliveries: a Run that is missing or is not `Some(false)`
@@ -371,6 +711,9 @@ struct ColdTaint {
     turns: Option<SubagentTurns>,
     /// `transfer_file` actions whose approval card left Hot state.
     transfers: Vec<ColdTransferCheck>,
+    /// Prior conversation tool traces for an active Run whose inherited taint
+    /// has not been resolved yet.
+    prior_traces: Option<PriorTraceCheck>,
     /// Space-owned (Hosted or Local) Computers, for deciding whether a cold
     /// recorded `transfer_from` source identifies one of them.
     space_computers: std::collections::HashSet<Id>,
@@ -719,7 +1062,7 @@ fn parent_hot_axis_with_cold<C: ColdAccess>(
         TaintScan::Cold(cold) => {
             let cold = *cold;
             (
-                cold.turns.is_some() || !cold.transfers.is_empty(),
+                cold.turns.is_some() || !cold.transfers.is_empty() || cold.prior_traces.is_some(),
                 cold.flags,
             )
         }
@@ -735,7 +1078,11 @@ fn scan_hot_taint_inner<C: ColdAccess>(
     axis: Axis,
     follow_parent: bool,
 ) -> TaintScan {
-    if axis.recorded(run) == Some(true) {
+    // A caller may hold a Run view cloned before the live projection was
+    // raised with inherited replay taint; the Hot entry for the same Run is
+    // authoritative for that level.
+    let hot = state.runs.get(&run.id);
+    if axis.recorded(run) == Some(true) || hot.is_some_and(|hot| axis.recorded(hot) == Some(true)) {
         return TaintScan::Known(true);
     }
     let mut tainted = false;
@@ -743,6 +1090,7 @@ fn scan_hot_taint_inner<C: ColdAccess>(
         flags: Vec::new(),
         turns: None,
         transfers: Vec::new(),
+        prior_traces: None,
         space_computers: std::collections::HashSet::new(),
     };
     // A Watcher trigger Run's own persisted command marks it: the fire derives
@@ -914,11 +1262,28 @@ fn scan_hot_taint_inner<C: ColdAccess>(
         }
         return TaintScan::Known(axis.recorded(run).unwrap_or(true));
     }
-    if cold.flags.is_empty() && cold.turns.is_none() && cold.transfers.is_empty() {
+    if prior_trace_eligible(run) && !state.prior_trace_taint_resolved_contains(&run.id) {
+        cold.prior_traces = Some(PriorTraceCheck {
+            request: HistoryRequest::for_run(run, state),
+            started: run.started.unwrap_or(run.seq),
+        });
+    }
+    if cold.flags.is_empty()
+        && cold.turns.is_none()
+        && cold.transfers.is_empty()
+        && cold.prior_traces.is_none()
+    {
         TaintScan::Known(false)
     } else {
         TaintScan::Cold(Box::new(cold))
     }
+}
+
+/// Whether a Run can inherit taint from replayed prior conversation tool
+/// traces: Subagents use their private history, and the Automation lineage
+/// never reads prior conversation traces into its prompt.
+fn prior_trace_eligible(run: &RunView) -> bool {
+    run.subagent.is_none() && !automation_lineage(run)
 }
 
 /// Returns whether one Run's own record proves a Watcher trigger.
@@ -985,7 +1350,11 @@ async fn run_taint_axis_reader(
             .map(|view| scan_hot_taint_axis(&state, view, axis)),
         Err(_) => None,
     };
-    resolve_scan(reader, scan, axis).await
+    let resolved = resolve_scan(reader, scan, axis).await;
+    if let Some(prior) = resolved.prior_trace_taint {
+        record_prior_trace_taint(state, run, prior);
+    }
+    resolved.tainted
 }
 
 async fn run_taint_with_axis(
@@ -998,25 +1367,74 @@ async fn run_taint_with_axis(
         .runs
         .get(&run)
         .map(|view| scan_hot_taint_axis(state, view, axis));
-    resolve_scan(reader, scan, axis).await
+    resolve_scan(reader, scan, axis).await.tainted
+}
+
+/// What one async resolution decided, and the prior-trace taint it derived
+/// (when that evidence was present) so a live State can cache the answer.
+struct ResolvedScan {
+    tainted: bool,
+    prior_trace_taint: Option<RunTaint>,
 }
 
 /// Resolves the evidence a Hot scan could not decide.
-async fn resolve_scan(reader: &StoreReader, scan: Option<TaintScan>, axis: Axis) -> bool {
+async fn resolve_scan(reader: &StoreReader, scan: Option<TaintScan>, axis: Axis) -> ResolvedScan {
     let Some(scan) = scan else {
-        return true;
+        return ResolvedScan {
+            tainted: true,
+            prior_trace_taint: None,
+        };
     };
     let TaintScan::Cold(cold) = scan else {
         let TaintScan::Known(tainted) = scan else {
             unreachable!("a scan is known or cold")
         };
-        return tainted;
+        return ResolvedScan {
+            tainted,
+            prior_trace_taint: None,
+        };
     };
     let cold = *cold;
+    let mut resolved_prior = None;
+    if let Some(check) = cold.prior_traces {
+        let PriorTraceCheck { request, started } = check;
+        let Ok(mut snapshot) = reader.history_snapshot(request).await else {
+            return ResolvedScan {
+                tainted: true,
+                prior_trace_taint: None,
+            };
+        };
+        // A compaction this Run committed after it started already absorbed
+        // the prior traces into its summary; it must not hide the traces the
+        // Run inherited before that compaction when a restart re-derives the
+        // taint from the record.
+        snapshot.compactions.retain(|view| view.seq <= started);
+        let Ok(traces) = load_tool_traces(reader, &snapshot, false).await else {
+            return ResolvedScan {
+                tainted: true,
+                prior_trace_taint: None,
+            };
+        };
+        let taint = prior_trace_taint(&traces);
+        let tainted = match axis {
+            Axis::Tainted => taint.tainted,
+            Axis::External => taint.external,
+        };
+        resolved_prior = Some(taint);
+        if tainted {
+            return ResolvedScan {
+                tainted: true,
+                prior_trace_taint: resolved_prior,
+            };
+        }
+    }
     // A child, parent, or earlier turn the record no longer names cannot prove
     // itself clean, so an unreadable or missing row fails closed.
     if cold_flags_tainted_axis(reader, &cold.flags, axis).await {
-        return true;
+        return ResolvedScan {
+            tainted: true,
+            prior_trace_taint: resolved_prior,
+        };
     }
     if let Some(turns) = cold.turns {
         let query = SubagentQuery {
@@ -1029,7 +1447,10 @@ async fn resolve_scan(reader: &StoreReader, scan: Option<TaintScan>, axis: Axis)
             active_only: false,
         };
         let Ok(batch) = reader.subagent_runs(query).await else {
-            return true;
+            return ResolvedScan {
+                tainted: true,
+                prior_trace_taint: resolved_prior,
+            };
         };
         let returned: std::collections::HashSet<Id> = batch
             .runs
@@ -1042,7 +1463,10 @@ async fn resolve_scan(reader: &StoreReader, scan: Option<TaintScan>, axis: Axis)
         // an incomplete answer fails closed rather than reading the missing
         // evidence as clean.
         if turns.hot.keys().any(|known| !returned.contains(known)) {
-            return true;
+            return ResolvedScan {
+                tainted: true,
+                prior_trace_taint: resolved_prior,
+            };
         }
         for prior in batch.runs.iter().filter(|prior| prior.seq < turns.before) {
             let flag = turns
@@ -1052,7 +1476,10 @@ async fn resolve_scan(reader: &StoreReader, scan: Option<TaintScan>, axis: Axis)
                 .flatten()
                 .or_else(|| axis.recorded_subagent(prior));
             if flag != Some(false) {
-                return true;
+                return ResolvedScan {
+                    tainted: true,
+                    prior_trace_taint: resolved_prior,
+                };
             }
         }
     }
@@ -1064,7 +1491,10 @@ async fn resolve_scan(reader: &StoreReader, scan: Option<TaintScan>, axis: Axis)
         }
         for (run_id, checks) in by_run {
             let Ok(approvals) = reader.approvals_for_run(run_id).await else {
-                return true;
+                return ResolvedScan {
+                    tainted: true,
+                    prior_trace_taint: resolved_prior,
+                };
             };
             for check in checks {
                 let outside = if let Some(approval) = approvals
@@ -1079,12 +1509,18 @@ async fn resolve_scan(reader: &StoreReader, scan: Option<TaintScan>, axis: Axis)
                     check.fallback_outside
                 };
                 if outside {
-                    return true;
+                    return ResolvedScan {
+                        tainted: true,
+                        prior_trace_taint: resolved_prior,
+                    };
                 }
             }
         }
     }
-    false
+    ResolvedScan {
+        tainted: false,
+        prior_trace_taint: resolved_prior,
+    }
 }
 
 /// Returns the durable taint flag one recorded `subagent_list` detail answer
@@ -1467,6 +1903,7 @@ mod tests {
         let clean = make_wake(Some(false));
         let clean_id = clean.id;
         state.runs.insert(clean_id, clean);
+        state.prior_trace_taint_resolved.insert(clean_id);
         assert!(super::run_tainted_hot(&state, clean_id));
         assert!(!super::run_external_tainted_hot(&state, clean_id));
 
@@ -1490,6 +1927,7 @@ mod tests {
         let tainted = make_wake(Some(true));
         let tainted_id = tainted.id;
         state.runs.insert(tainted_id, tainted);
+        state.prior_trace_taint_resolved.insert(tainted_id);
         assert!(super::run_tainted_hot(&state, tainted_id));
         assert!(super::run_external_tainted_hot(&state, tainted_id));
 
@@ -1498,6 +1936,7 @@ mod tests {
         let legacy = make_wake(None);
         let legacy_id = legacy.id;
         state.runs.insert(legacy_id, legacy);
+        state.prior_trace_taint_resolved.insert(legacy_id);
         assert!(super::run_tainted_hot(&state, legacy_id));
         assert!(!super::run_external_tainted_hot(&state, legacy_id));
         state.runs.get_mut(&legacy_id).unwrap().status = crate::state::RunStatus::Succeeded;
@@ -1642,5 +2081,53 @@ mod tests {
             None
         );
         assert!(super::run_external_tainted_hot(&state, delivery_wake_id));
+    }
+
+    #[test]
+    fn a_stale_run_clone_reads_the_live_hot_taint_projection() {
+        let owner = Id::new();
+        let bot = Id::new();
+        let home = Id::new();
+        let chat = Id::new();
+        let mut state = space_state(home, "local");
+        let mut live: crate::state::RunView = serde_json::from_value(serde_json::json!({
+            "id": Id::new(),
+            "chat": chat,
+            "bot": bot,
+            "acting": owner,
+            "command": Id::new(),
+            "message": Id::new(),
+            "seq": "1",
+            "status": "running",
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+        }))
+        .expect("a Run view");
+        live.tainted = Some(true);
+        live.external_taint = Some(true);
+        let mut stale = live.clone();
+        stale.tainted = None;
+        stale.external_taint = None;
+        state.runs.insert(live.id, live);
+
+        assert_eq!(super::known_run_tainted(&state, &stale), Some(true));
+        assert_eq!(
+            super::known_run_external_tainted(&state, &stale),
+            Some(true)
+        );
+        assert!(matches!(
+            super::scan_hot_taint_axis(&state, &stale, Axis::Tainted),
+            super::TaintScan::Known(true)
+        ));
     }
 }

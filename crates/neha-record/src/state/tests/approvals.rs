@@ -3231,6 +3231,7 @@ fn review_approvals_derive_honest_review_context_from_run_origin_and_taint() {
                 seq,
             ))
             .unwrap();
+        state.hot.prior_trace_taint_resolved.insert(run);
         seq += 1;
 
         let approval = Id::new();
@@ -3302,6 +3303,7 @@ fn review_approvals_derive_honest_review_context_from_run_origin_and_taint() {
             seq,
         ))
         .unwrap();
+    state.hot.prior_trace_taint_resolved.insert(mid_run);
     seq += 1;
     let fetch_action = Id::new();
     state
@@ -3444,6 +3446,7 @@ fn rule_approvals_without_a_rule_project_unattended_review_context() {
                 seq,
             ))
             .unwrap();
+        state.hot.prior_trace_taint_resolved.insert(run);
         seq += 1;
         let approval = Id::new();
         let mut requested = approval_requested(chat, bot, computer, owner, run, approval);

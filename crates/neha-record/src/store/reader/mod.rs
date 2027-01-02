@@ -582,6 +582,23 @@ impl StoreReader {
             .pop())
     }
 
+    /// Reads several Runs of any status with only their most recent action
+    /// rows each, in one bounded read. Each Run comes from the summary columns
+    /// only: `steps` and `plan` are empty.
+    pub async fn run_traces(
+        &self,
+        runs: &[Id],
+        action_limit: usize,
+    ) -> Result<read::RunSnapshotBatch, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Runs(read::RunReadRequest::Traces {
+                runs: runs.to_vec(),
+                action_limit,
+            }))
+            .await?
+            .runs()
+    }
+
     /// Reads the terminal page and active markers for one Run list scope.
     pub async fn run_page(
         &self,
@@ -655,6 +672,21 @@ impl StoreReader {
         self.backend
             .projection_read(read::ReadRequest::Runs(
                 read::RunReadRequest::ConversationUserHistory(query),
+            ))
+            .await?
+            .runs()
+    }
+
+    /// Reads prior terminal Runs in one Conversation/Thread for bounded
+    /// tool-trace replay without loading the failed-Run handoff's action-tool
+    /// summaries.
+    pub async fn conversation_user_trace_runs(
+        &self,
+        query: read::ConversationUserRunsQuery,
+    ) -> Result<read::RunSnapshotBatch, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Runs(
+                read::RunReadRequest::ConversationUserHistoryForTrace(query),
             ))
             .await?
             .runs()

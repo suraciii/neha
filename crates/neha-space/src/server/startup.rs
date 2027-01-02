@@ -3945,13 +3945,9 @@ async fn fail_interrupted(
     let error = stopped_before_finish_error(reason);
     let usage = known_usage(state, run.id);
     let automation = state.read().ok().and_then(|state| state.automation_of(run));
-    // A new end records its external level explicitly; a cold or missing
-    // answer fails closed to external.
-    let external_taint = state
-        .read()
-        .ok()
-        .and_then(|state| neha_bot::run::auto_review::known_run_external_tainted(&state, run))
-        .unwrap_or(true);
+    // Rebuild both taint levels from the record so an inherited prior-trace
+    // taint survives a restart; an unreadable record fails closed.
+    let taint = neha_bot::run::auto_review::run_taint(store, state, run.id).await;
     let pending_approval =
         neha_bot::run::drafts::load_pending_approvals_for_runs(&store.reader(), state, &[run.id])
             .await?
@@ -3995,8 +3991,8 @@ async fn fail_interrupted(
         usage,
         Some(error),
         Some(neha::model::RunFailureCode::Interrupted),
-        run.tainted,
-        Some(external_taint),
+        Some(taint.tainted),
+        Some(taint.external),
         false,
     ));
     if run.subagent.is_none() && settle_backlog {
@@ -6994,6 +6990,12 @@ mod restart_recovery_tests {
 
         // Third boot: the storm fuse is active, but taint and a Bot-authored
         // handoff source still fail through their own Tier 3 guards.
+        // Seed the clean fuse control first so the later dirty Runs in the
+        // same Chat do not become its prior trace history.
+        let (fuse_chat, fuse_root) = fixture.new_root(at).await;
+        let (fuse_run, fuse_action) = fixture
+            .seed_unfinished_shell(fuse_chat, fuse_root, RunOrigin::User, None, at)
+            .await;
         let (taint_chat, taint_root) = fixture.new_root(at).await;
         let (taint_run, taint_action) = fixture
             .seed_unfinished_shell(taint_chat, taint_root, RunOrigin::User, Some(true), at)
@@ -7018,10 +7020,6 @@ mod restart_recovery_tests {
         .await;
         let (handoff_run, handoff_action) = fixture
             .seed_unfinished_shell(group, handoff_message, RunOrigin::User, None, at)
-            .await;
-        let (fuse_chat, fuse_root) = fixture.new_root(at).await;
-        let (fuse_run, fuse_action) = fixture
-            .seed_unfinished_shell(fuse_chat, fuse_root, RunOrigin::User, None, at)
             .await;
         fixture.recover().await;
 

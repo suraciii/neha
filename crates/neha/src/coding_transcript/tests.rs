@@ -952,3 +952,33 @@ fn undated_transcript_replies_fold_reply_times_to_empty() {
     assert_eq!(slice.replies, vec!["Undated reply.".to_owned()]);
     assert!(slice.reply_times.is_empty());
 }
+
+#[test]
+fn more_than_sixty_four_undated_replies_finish_without_panicking() {
+    let mut text = String::new();
+    for index in 0..70 {
+        text.push_str(&format!(
+            "{{\"type\":\"PLANNER_RESPONSE\",\"conversation_id\":\"agy-many\",\"status\":\"DONE\",\"content\":\"Reply {index}.\"}}\n"
+        ));
+    }
+    let slice = parse_agy_transcript(&text, None);
+    assert_eq!(slice.replies.len(), 64);
+    assert_eq!(slice.replies[0], "Reply 6.");
+    assert_eq!(slice.replies[63], "Reply 69.");
+    assert!(slice.reply_times.is_empty());
+    assert!(slice.truncated);
+}
+
+#[test]
+fn fit_turn_budget_folds_all_unknown_reply_times_even_under_budget() {
+    let mut turn = CodingConversationTurn {
+        replies: vec!["one".to_owned(), "two".to_owned()],
+        reply_times: vec![None, None],
+        status: CodingTurnStatus::Completed,
+        ..CodingConversationTurn::default()
+    };
+    fit_turn_budget(&mut turn);
+    assert!(!turn.truncated);
+    assert_eq!(turn.replies, vec!["one".to_owned(), "two".to_owned()]);
+    assert!(turn.reply_times.is_empty());
+}
