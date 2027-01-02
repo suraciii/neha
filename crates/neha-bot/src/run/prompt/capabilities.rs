@@ -47,8 +47,6 @@ pub struct PromptCapabilities {
     /// channel (WeChat or Telegram) that cannot render Mermaid/Vega-Lite
     /// blocks or in-app rich layouts.
     pub channel_plain_text: bool,
-    /// What the Run's Hosted Computer can do right now.
-    pub hosted_computer: HostedComputerAvailability,
     /// When set on a Main Run, the system prompt includes only active memories
     /// recorded at or before this `Seq`; newer memories created during the
     /// current uncompacted window ride in history via [`attach_window_memories`]
@@ -65,7 +63,6 @@ impl Default for PromptCapabilities {
             offers_task_status: false,
             web_search_unavailable: None,
             channel_plain_text: false,
-            hosted_computer: HostedComputerAvailability::Available,
             memory_cutoff_seq: None,
         }
     }
@@ -83,16 +80,6 @@ impl PromptCapabilities {
     #[must_use]
     pub const fn with_offers_task_status(mut self, offers_task_status: bool) -> Self {
         self.offers_task_status = offers_task_status;
-        self
-    }
-
-    /// Marks what this Run's Hosted Computer can do right now.
-    #[must_use]
-    pub const fn with_hosted_computer_availability(
-        mut self,
-        available: HostedComputerAvailability,
-    ) -> Self {
-        self.hosted_computer = available;
         self
     }
 
@@ -118,9 +105,6 @@ pub fn prompt_capabilities(
         offers_task_status: false,
         web_search_unavailable: pending.web_search.unavailable,
         channel_plain_text: false,
-        // A Run starts Available; the Space overrides this from the live
-        // Worker runtime when its Home Computer is Hosted.
-        hosted_computer: HostedComputerAvailability::Available,
         memory_cutoff_seq: None,
     }
 }
@@ -866,10 +850,10 @@ pub(super) fn hosted_computer_scope_prompt(
 
 /// The extra guidance a main Run reads while its Hosted Computer cannot work.
 ///
-/// `Available` returns the empty string, so a normal Run's prompt stays
-/// byte-identical and its prefix cache is untouched. The guidance only names
-/// capabilities the Run already has; it never promises a Computer action and
-/// never reaches a Subagent, which does not answer the User.
+/// `Available` returns the empty string, so a normal Run's trailing User turn
+/// stays byte-identical and its prefix cache is untouched. The guidance only
+/// names capabilities the Run already has; it never promises a Computer action
+/// and never reaches a Subagent, which does not answer the User.
 pub(super) fn hosted_computer_availability_prompt(
     availability: HostedComputerAvailability,
 ) -> &'static str {

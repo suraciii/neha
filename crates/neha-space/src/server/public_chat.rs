@@ -527,6 +527,7 @@ async fn serve_messages(
             cache_key: None,
             disable_tools: true,
             native_web_search: None,
+            static_system_bytes: None,
             on_text_delta: Some(on_delta),
             on_text_restart: Some(on_restart),
             on_rate_limit: None,

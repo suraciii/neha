@@ -299,6 +299,12 @@ pub struct ChatRequest<'a> {
     /// Private calls pass `None`; adapters also refuse these fields whenever
     /// `disable_tools` is true, whatever the caller supplied.
     pub native_web_search: Option<NativeWebSearchSpec>,
+    /// Where the static prefix of the system instruction ends, in bytes, when
+    /// the caller knows it.
+    ///
+    /// Anthropic keeps this stable prefix cached separately from trailing
+    /// per-record sections; `None` sends the system instruction whole.
+    pub static_system_bytes: Option<usize>,
     /// Receives each non-empty text increment as the Provider streams it,
     /// before the complete reply exists.
     ///
@@ -2857,6 +2863,7 @@ mod tests {
             cache_key: None,
             disable_tools: false,
             native_web_search: None,
+            static_system_bytes: None,
             on_text_delta: None,
             on_text_restart: None,
             on_rate_limit: None,

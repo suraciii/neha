@@ -2455,7 +2455,7 @@ pub(crate) async fn bot_handoff_message(
             .remove(&message_id),
         None => None,
     };
-    let (message, target_run, handoff, thread, locale) = {
+    let (message, target_run, handoff, thread, locale, session_time_zone) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let run = state
             .runs
@@ -2521,7 +2521,14 @@ pub(crate) async fn bot_handoff_message(
             path,
             command,
         };
-        (message, target_run, handoff, thread, run.locale.clone())
+        (
+            message,
+            target_run,
+            handoff,
+            thread,
+            run.locale.clone(),
+            run.session_time_zone.clone(),
+        )
     };
     if let Some(thread_id) = thread {
         let view = store
@@ -2581,7 +2588,7 @@ pub(crate) async fn bot_handoff_message(
                 command,
                 acting: token.acting,
                 settles_command: false,
-                session_time_zone: None,
+                session_time_zone,
                 locale,
             },
             allow_silent,

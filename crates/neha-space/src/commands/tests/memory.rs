@@ -2836,8 +2836,10 @@ fn memory_prompt_warns_only_when_scope_is_nearly_full() {
     let prompt_full = neha_bot::run::memory_prompt_for_entries(&shared, bot, chat, owner, &entries);
     let full_text = prompt_full.text();
     assert!(
-        full_text.contains("nearly full") && full_text.contains("16000 characters used"),
-        "near-full section surfaces used/limit characters and consolidation cue: {full_text}"
+        full_text.contains("nearly full")
+            && full_text.contains("replace or remove outdated notes")
+            && !full_text.contains("characters used"),
+        "near-full section keeps the static consolidation cue without changing counts: {full_text}"
     );
     let subagent_text = prompt_full.text_for(false);
     assert!(
@@ -3181,7 +3183,9 @@ fn nearly_full_counts_only_the_current_writable_scope() {
     let owner_text =
         neha_bot::run::memory_prompt_for_entries(&shared, bot, chat, owner, &entries).text();
     assert!(
-        owner_text.contains("nearly full") && owner_text.contains("4000 of 4000 characters used"),
+        owner_text.contains("nearly full")
+            && owner_text.contains("replace or remove outdated rules")
+            && !owner_text.contains("characters used"),
         "{owner_text}"
     );
 }

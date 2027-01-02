@@ -637,9 +637,7 @@ impl BotLinksPort for CommandPlane {
     }
 
     fn reported_workspace(&self, computer: Id) -> Option<String> {
-        self.links
-            .link(computer)
-            .and_then(|link| link.reported_workspace())
+        self.links.reported_workspace(computer)
     }
 
     fn local_office_python(&self, computer: Id) -> Option<String> {
@@ -656,6 +654,10 @@ impl BotLinksPort for CommandPlane {
 
     fn has_capability(&self, computer: Id, capability: &str) -> bool {
         self.links.has_capability(computer, capability)
+    }
+
+    fn supports_file_edit_window(&self, computer: Id) -> Option<bool> {
+        self.links.supports_file_edit_window(computer)
     }
 
     fn computer_update_status(&self, computer: Id) -> Option<neha::computer::ComputerUpdateStatus> {
@@ -909,8 +911,7 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
     }
 
     fn reported_workspace(&self, computer: Id) -> Option<String> {
-        self.link(computer)
-            .and_then(|link| link.reported_workspace())
+        ComputerLinks::reported_workspace(self, computer)
     }
 
     fn local_office_python(&self, computer: Id) -> Option<String> {
@@ -927,6 +928,10 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
 
     fn has_capability(&self, computer: Id, capability: &str) -> bool {
         ComputerLinks::has_capability(self, computer, capability)
+    }
+
+    fn supports_file_edit_window(&self, computer: Id) -> Option<bool> {
+        ComputerLinks::supports_file_edit_window(self, computer)
     }
 
     fn computer_update_status(&self, computer: Id) -> Option<neha::computer::ComputerUpdateStatus> {
@@ -1213,6 +1218,22 @@ impl BotComputerPort for CommandPlane {
                 .ok()
                 .flatten()
         })
+    }
+
+    fn hosted_computer_availability(
+        &self,
+        state: neha_record::state::StateRef<'_>,
+        run: &neha_record::state::RunView,
+    ) -> neha_bot::run::HostedComputerAvailability {
+        super::runs::hosted_computer_availability_for_run(
+            self.worker_runtime.as_deref(),
+            state,
+            run,
+        )
+    }
+
+    fn latest_session_time_zone(&self, user: Id) -> Option<String> {
+        self.presence.latest_time_zone(user)
     }
 }
 
@@ -2360,6 +2381,7 @@ impl BotModelPort for PlaneModel {
                 tools: Vec::new(),
                 max_output: Some(max_output),
                 protocol: target.protocol,
+                static_system_bytes: None,
                 thinking: None,
                 thinking_map: None,
                 explicit_reasoning_effort: thinking.effort.as_deref(),

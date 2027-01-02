@@ -1264,7 +1264,7 @@ async fn handle_computer_socket(
     )
     .ok()
     .filter(|workspace| !workspace.trim().is_empty());
-    let link = server.links.connect_with_hello(
+    let link = server.links.connect_with_hello_and_office_python(
         computer,
         frames.clone(),
         access,
@@ -1274,14 +1274,13 @@ async fn handle_computer_socket(
         negotiated,
         Some(generation.clone()),
         metadata,
+        if local { office_python } else { None },
     );
     link.set_mcp_servers(mcp_servers);
     link.set_mcp_error(crate::computer_link::bounded_mcp_error(mcp_error));
-    // Only a Local Computer serves its owner's machine; a Hosted Worker or
-    // any other kind reports no managed office Python. A greeting without the
-    // field clears any value an earlier link carried.
-    link.set_office_python(if local { office_python } else { None });
-    link.set_reported_workspace(reported_workspace);
+    server
+        .links
+        .set_reported_workspace(&link, reported_workspace);
     // The connection generation switches with the published link and under
     // the gate the final authentication passed: everything the previous
     // connection left counted is dropped exactly when a new one takes its

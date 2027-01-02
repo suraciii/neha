@@ -260,11 +260,11 @@ pub trait BotLinksPort: Send + Sync {
         None
     }
     /// Returns the managed office Python interpreter a Local Computer's
-    /// greeting reported, when its channel is live and the Host accepts the
-    /// path.
+    /// greeting reported and the Host accepts, cached across transient
+    /// disconnects until a newer greeting or metadata removal.
     ///
-    /// Only a Local Computer can report one; a Hosted, SSH, offline, or older
-    /// Computer returns `None`.
+    /// Only a Local Computer can report one; a Hosted, SSH, never-handshaked,
+    /// or older Computer returns `None`.
     fn local_office_python(&self, computer: Id) -> Option<String> {
         let _ = computer;
         None
@@ -282,6 +282,22 @@ pub trait BotLinksPort: Send + Sync {
         self.channel_version(computer).is_some_and(|version| {
             neha::computer::ChannelCapabilities::from_negotiated(version, &[]).supports(capability)
         })
+    }
+    /// Returns whether the Computer last declared support for the file edit
+    /// window capability (`edit_file` and `read_file` `offset`/`limit`).
+    ///
+    /// `Some` answers from a live channel or a cached handshake so a transient
+    /// Local Computer disconnect does not change the offered tool schemas;
+    /// `None` means no handshake was ever observed and callers keep their
+    /// original default.
+    ///
+    /// The default implementation derives the answer from `channel_version`
+    /// alone; a host whose live channel can be online without a reported
+    /// version overrides it (the Space port does, preserving the old
+    /// `online || channel_version.is_some()` behavior).
+    fn supports_file_edit_window(&self, computer: Id) -> Option<bool> {
+        self.channel_version(computer)
+            .map(|_| self.has_capability(computer, neha::computer::FILE_EDIT_WINDOW_CAPABILITY))
     }
     /// Returns how a Local Computer's update state compares with this Space.
     ///
@@ -502,6 +518,31 @@ pub trait BotComputerPort: Send + Sync {
         bytes: Vec<u8>,
     ) -> BoxFuture<'a, Option<Picture>> {
         Box::pin(async move { self.picture_from_jpeg(bytes) })
+    }
+
+    /// Classifies one Run's Hosted Home Computer for its prompt.
+    ///
+    /// A host with a live Worker runtime reports `Queued` or `Busy` while the
+    /// Worker waits in the capacity queue or a recent start was refused; every
+    /// other host and Run stays `Available`. The default keeps that state
+    /// `Available` for test doubles and hosts without a Worker queue.
+    fn hosted_computer_availability(
+        &self,
+        state: StateRef<'_>,
+        run: &RunView,
+    ) -> crate::run::HostedComputerAvailability {
+        let _ = (state, run);
+        crate::run::HostedComputerAvailability::Available
+    }
+
+    /// Returns the most recently reported IANA time zone for one User, when
+    /// the host remembers a live or recent session.
+    ///
+    /// Background process wakes have no live Run to inherit their history
+    /// time notes from; this lets them keep the User's own zone.
+    fn latest_session_time_zone(&self, user: Id) -> Option<String> {
+        let _ = user;
+        None
     }
 }
 

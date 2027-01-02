@@ -675,6 +675,7 @@ async fn prepare_resume_keeps_the_trigger_turn_thread_note() {
         &HashMap::new(),
         None,
         &origins(),
+        neha_bot::run::HostedComputerAvailability::Available,
     )
     .await
     .expect("prepare_resume succeeds");
@@ -1259,6 +1260,7 @@ async fn recovery_snapshot_reattaches_the_trigger_turn_pointer_note() {
         None,
         None,
         &origins(),
+        neha_bot::run::HostedComputerAvailability::Available,
     )
     .await
     .expect("recovery snapshot succeeds");

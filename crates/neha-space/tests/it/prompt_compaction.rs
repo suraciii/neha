@@ -362,19 +362,31 @@ async fn sqlite_compaction_cut_and_recovery_follow_the_prompt_last_wins_set() {
         "{texts:?}"
     );
     assert_eq!(
-        texts.iter().filter(|text| **text == long_text).count(),
+        texts
+            .iter()
+            .filter(|text| {
+                **text == long_text || text.starts_with(&format!("{long_text}\n\n["))
+            })
+            .count(),
         1,
         "the kept Message appears once"
     );
     assert_eq!(
-        texts.iter().filter(|text| **text == later_text).count(),
+        texts
+            .iter()
+            .filter(|text| {
+                **text == later_text || text.starts_with(&format!("{later_text}\n\n["))
+            })
+            .count(),
         1,
         "the later Message appears once"
     );
     assert!(
-        texts
-            .iter()
-            .all(|text| *text != first_text && *text != second_text && *text != other_text),
+        texts.iter().all(|text| {
+            !text.starts_with(&first_text)
+                && !text.starts_with(&second_text)
+                && !text.starts_with(&other_text)
+        }),
         "the summarized Messages do not repeat: {texts:?}"
     );
     pool.close().await;

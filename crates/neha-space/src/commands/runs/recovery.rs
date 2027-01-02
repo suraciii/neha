@@ -618,6 +618,7 @@ async fn resume_run_inner(
         let yielded_run = plane.worker_runtime.as_deref().and_then(|worker| {
             worker.yielded_run_for_conversation(run.chat, run.bot, run.thread_id)
         });
+        let hosted_availability = super::execution::hosted_computer_availability(plane, &pending);
         let (history, history_cursors, resume, base_usage) = match prepare_resume(
             store,
             state,
@@ -626,6 +627,7 @@ async fn resume_run_inner(
             &pictures,
             yielded_run,
             &link_allowed_origins(plane),
+            hosted_availability,
         )
         .await
         {
@@ -769,6 +771,16 @@ async fn resume_run_inner(
         recovered_offered.mcp.set_gateway_forced(true);
     }
     let pictures = replay_pictures(blobs_port, picture_computer, run).await;
+    let hosted_availability = pending.as_ref().map_or_else(
+        |_| {
+            super::execution::hosted_computer_availability_for_run(
+                plane.worker_runtime.as_deref(),
+                state,
+                run,
+            )
+        },
+        |pending| super::execution::hosted_computer_availability(plane, pending),
+    );
     let mut recovery = match prepare_recovery(
         store,
         state,
@@ -776,6 +788,7 @@ async fn resume_run_inner(
         &recovered_offered.mcp,
         &pictures,
         &link_allowed_origins(plane),
+        hosted_availability,
     )
     .await
     {
@@ -840,6 +853,18 @@ async fn resume_run_inner(
                             .ok_or_else(|| ApiError::internal("the run is gone"))?;
                         let pictures =
                             replay_pictures(blobs_port, picture_computer, &current).await;
+                        let hosted_availability = pending.as_ref().map_or_else(
+                            |_| {
+                                super::execution::hosted_computer_availability_for_run(
+                                    plane.worker_runtime.as_deref(),
+                                    state,
+                                    &current,
+                                )
+                            },
+                            |pending| {
+                                super::execution::hosted_computer_availability(plane, pending)
+                            },
+                        );
                         recovery = match prepare_recovery(
                             store,
                             state,
@@ -847,6 +872,7 @@ async fn resume_run_inner(
                             &recovered_offered.mcp,
                             &pictures,
                             &link_allowed_origins(plane),
+                            hosted_availability,
                         )
                         .await
                         {
@@ -987,6 +1013,7 @@ pub(crate) async fn prepare_resume(
     pictures: &HashMap<String, Picture>,
     yielded_run: Option<Id>,
     allowed_origins: &[String],
+    hosted_computer_availability: neha_bot::run::HostedComputerAvailability,
 ) -> Result<
     (
         Vec<neha_loop::Message>,
@@ -1050,6 +1077,10 @@ pub(crate) async fn prepare_resume(
         .await;
         neha_bot::run::append_task_context(&mut input.history, task_context.as_deref());
         neha_bot::run::append_current_progress(&mut input.history, current_progress.as_deref());
+        neha_bot::run::append_hosted_computer_availability(
+            &mut input.history,
+            hosted_computer_availability,
+        );
         let referenced_threads = Box::pin(neha_bot::run::load_referenced_threads_note(
             store.backend(),
             state,
@@ -1109,8 +1140,18 @@ pub(crate) async fn prepare_recovery(
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
     allowed_origins: &[String],
+    hosted_computer_availability: neha_bot::run::HostedComputerAvailability,
 ) -> Result<RecoveryPlan, String> {
-    prepare_recovery_snapshot(store, state, run, mcp, pictures, allowed_origins).await
+    prepare_recovery_snapshot(
+        store,
+        state,
+        run,
+        mcp,
+        pictures,
+        allowed_origins,
+        hosted_computer_availability,
+    )
+    .await
 }
 
 #[cfg(test)]

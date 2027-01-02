@@ -506,21 +506,27 @@ async fn an_active_run_reports_a_conserved_breakdown_from_its_last_usage_step() 
         .add_action(run, 1, "shell", "first action output")
         .await;
     fixture
-        .add_step(run, 1, input_usage(300, 100, 0), 1, Some("test-model"))
+        .add_step(run, 1, input_usage(3_000, 1_000, 0), 1, Some("test-model"))
         .await;
     fixture
-        .add_step(run, 2, input_usage(300, 150, 50), 0, Some("test-model"))
+        .add_step(
+            run,
+            2,
+            input_usage(3_000, 1_500, 500),
+            0,
+            Some("test-model"),
+        )
         .await;
     // The Run's aggregate usage includes both Steps; the context must use
-    // only the last Step's 500 input tokens.
+    // only the last Step's 5,000 input tokens.
     let shown = fixture.call(&fixture.owner, run).await.unwrap();
     assert_eq!(shown["run"], json!(run));
     let context = context_of(&shown).expect("the active Run reports context");
     assert_eq!(context["step"], json!(2));
     assert_eq!(context["limit"], json!(128_000));
-    assert_conserved(context, 500);
+    assert_conserved(context, 5_000);
     assert!(context["fixed"].as_u64().unwrap() > 0);
-    assert!(context["conversation"].as_u64().unwrap() > 0);
+    assert!(context["conversation"].as_u64().unwrap() > 0, "{context}");
     assert!(context["actions"].as_u64().unwrap() > 0);
 }
 

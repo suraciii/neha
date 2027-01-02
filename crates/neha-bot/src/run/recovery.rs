@@ -14,7 +14,7 @@ use neha_loop::{RecordedCall as LoopCall, Resume, call_id};
 use serde_json::json;
 
 use crate::error::BotError;
-use crate::run::{ContinuePlan, McpCatalog, RecoveryPlan};
+use crate::run::{ContinuePlan, HostedComputerAvailability, McpCatalog, RecoveryPlan};
 use neha_record::state::{State, StateCollections as _};
 use neha_record::store::ProjectedStore;
 use neha_record::store::read::HistorySnapshot;
@@ -2317,6 +2317,7 @@ pub async fn prepare_recovery_snapshot(
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
     allowed_origins: &[String],
+    hosted_computer_availability: HostedComputerAvailability,
 ) -> Result<RecoveryPlan, String> {
     prepare_recovery_snapshot_with_memory_cutoff(
         store,
@@ -2327,6 +2328,7 @@ pub async fn prepare_recovery_snapshot(
         None,
         None,
         allowed_origins,
+        hosted_computer_availability,
     )
     .await
 }
@@ -2345,6 +2347,7 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
     memory_cutoff_seq: Option<neha::seq::Seq>,
     yielded_run: Option<Id>,
     allowed_origins: &[String],
+    hosted_computer_availability: HostedComputerAvailability,
 ) -> Result<RecoveryPlan, String> {
     let prerequisite_evidence =
         super::prompt::load_prerequisite_evidence(store.backend(), state, run.id).await;
@@ -2463,6 +2466,10 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
         .await;
         super::prompt::append_task_context(&mut history, task_context.as_deref());
         super::prompt::append_current_progress(&mut history, current_progress.as_deref());
+        super::prompt::append_hosted_computer_availability(
+            &mut history,
+            hosted_computer_availability,
+        );
         let referenced_threads = Box::pin(super::prompt::load_referenced_threads_note(
             store.backend(),
             state,

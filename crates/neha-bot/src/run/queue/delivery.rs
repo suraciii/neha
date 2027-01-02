@@ -462,6 +462,7 @@ pub(super) async fn enqueue_delivery_inner(
     allow_batch_wait: bool,
 ) -> Result<(), BotError> {
     let carried_origin_automation = child.origin_automation;
+    let carried_session_time_zone = child.session_time_zone.clone();
     // The pump selected this Run before it worked it, so its local view still
     // says what it said then. The record holds how it ended.
     let Some((child, _)) = load_delivery_child_raw(deps, child.id).await? else {
@@ -603,6 +604,14 @@ pub(super) async fn enqueue_delivery_inner(
         .as_ref()
         .and_then(|(parent, _)| parent.locale.clone())
         .or_else(|| current.locale.clone());
+    // The delivery answers for the Run that spawned the finished Subagent, so
+    // it keeps that Run's session time zone (or the finished child's, which
+    // inherited it) so history time notes do not flip to UTC.
+    let session_time_zone = origin_parent_run
+        .as_ref()
+        .and_then(|(parent, _)| parent.session_time_zone.clone())
+        .or_else(|| current.session_time_zone.clone())
+        .or_else(|| carried_session_time_zone.clone());
     // An ordinary delivery inherits the Schedule its finished child came
     // from across single or chained Subagent hops, even after both the child
     // and its parent left Hot state.
@@ -638,7 +647,7 @@ pub(super) async fn enqueue_delivery_inner(
         automation_scheduled_at: None,
         automation_manual: false,
         automation_instruction: None,
-        session_time_zone: None,
+        session_time_zone,
         locale,
         subagent: None,
         subagent_title: None,

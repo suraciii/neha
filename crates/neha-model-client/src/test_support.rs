@@ -1063,6 +1063,7 @@ mod tests {
             cache_key: None,
             disable_tools: false,
             native_web_search: None,
+            static_system_bytes: None,
             on_text_delta: None,
             on_text_restart: None,
             on_rate_limit: None,

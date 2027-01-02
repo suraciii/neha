@@ -100,7 +100,7 @@ fn lazy_connector(
 /// recently is [`HostedComputerAvailability::Busy`]. A Local or SSH Computer,
 /// an in-process Hosted Space, and a satisfied or sleeping Worker stay
 /// `Available`, so their prompt bytes never change.
-fn hosted_computer_availability(
+pub(crate) fn hosted_computer_availability(
     plane: &CommandPlane,
     pending: &PendingRun,
 ) -> HostedComputerAvailability {
@@ -108,7 +108,7 @@ fn hosted_computer_availability(
     // tools. An unattended Schedule, a Board Task, a process wake, or a
     // delegated delivery exists to do the Computer work it was recorded for,
     // so it keeps waiting for the queue instead of being steered away.
-    if pending.origin != neha::record::RunOrigin::User {
+    if pending.origin != neha::record::RunOrigin::User || pending.subagent.is_some() {
         return HostedComputerAvailability::Available;
     }
     let Some(worker) = plane.worker_runtime.as_deref() else {
@@ -131,6 +131,38 @@ fn hosted_computer_availability(
         return HostedComputerAvailability::Available;
     }
     worker_computer_availability(worker, pending.computer)
+}
+
+/// Reads the live Hosted Computer availability for one projected Run view.
+///
+/// The read-only context breakdown uses this to include the same trailing User
+/// note a live Run receives without holding a `PendingRun`.
+pub(crate) fn hosted_computer_availability_for_run(
+    worker: Option<&crate::workers::WorkerRuntime>,
+    state: neha_record::state::StateRef<'_>,
+    run: &neha_record::state::RunView,
+) -> HostedComputerAvailability {
+    if run.origin != neha::record::RunOrigin::User || run.subagent.is_some() {
+        return HostedComputerAvailability::Available;
+    }
+    let Some(worker) = worker else {
+        return HostedComputerAvailability::Available;
+    };
+    let computer = state.read().ok().and_then(|state| {
+        let bot = state.bots.get(&run.bot)?;
+        let home = neha_bot::computer_access::home_computer(run, bot);
+        state
+            .computers
+            .get(&home)
+            .map(|view| (view.kind == "hosted", home))
+    });
+    let Some((hosted, computer)) = computer else {
+        return HostedComputerAvailability::Available;
+    };
+    if !hosted {
+        return HostedComputerAvailability::Available;
+    }
+    worker_computer_availability(worker, computer)
 }
 
 /// Reads the Worker runtime's live state for one Hosted Computer.
@@ -908,6 +940,7 @@ pub(crate) async fn finish_run(
         neha_bot::run::history_memory_window(&history_snapshot, Some(pending.message))
     };
     let memory_cutoff_seq = memory_window.map(|window| window.cutoff_seq);
+    let hosted_availability = hosted_computer_availability(plane, &pending);
     if let Some(window) = memory_window {
         let bot_memories = store
             .reader()
@@ -935,6 +968,7 @@ pub(crate) async fn finish_run(
     );
     neha_bot::run::append_task_context(&mut history, task_context.as_deref());
     neha_bot::run::append_current_progress(&mut history, current_progress.as_deref());
+    neha_bot::run::append_hosted_computer_availability(&mut history, hosted_availability);
     neha_bot::run::append_referenced_threads_note(&mut history, referenced_threads.as_deref());
     // The prior trace taint must reach Hot state before the tool offer and
     // screen decision read it (OwnerSchedule multi-Computer access and the
@@ -1032,7 +1066,6 @@ pub(crate) async fn finish_run(
                         .iter()
                         .any(|tool| tool.name == neha_loop::tools::PRESENT_TASK_STATUS),
                 )
-                .with_hosted_computer_availability(hosted_computer_availability(plane, &pending))
                 .with_memory_cutoff_seq(memory_cutoff_seq),
             runtime: deps.plane.runtime.clone(),
         },
@@ -1130,6 +1163,7 @@ pub(crate) async fn finish_run(
     );
     neha_bot::run::append_task_context(&mut history, task_context.as_deref());
     neha_bot::run::append_current_progress(&mut history, current_progress.as_deref());
+    neha_bot::run::append_hosted_computer_availability(&mut history, hosted_availability);
     neha_bot::run::append_referenced_threads_note(&mut history, referenced_threads.as_deref());
     // A compacted Conversation can still answer the latest Message from its
     // record; attach a few bounded pointers to the last User turn so the Model
@@ -1534,7 +1568,6 @@ pub(crate) async fn finish_run_with(
                         .iter()
                         .any(|tool| tool.name == neha_loop::tools::PRESENT_TASK_STATUS),
                 )
-                .with_hosted_computer_availability(hosted_computer_availability(plane, &pending))
                 .with_memory_cutoff_seq(memory_cutoff_seq),
             runtime: deps.plane.runtime.clone(),
         },

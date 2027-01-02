@@ -433,7 +433,11 @@ async fn an_mcp_app_tool_records_its_card_and_html() {
             "the later run replays the prior tool trace and spoken Messages: {history:?}"
         );
         assert_eq!(history[0]["role"], "system");
-        assert_eq!(history[1]["content"], "search");
+        let prior_user = history[1]["content"].as_str().unwrap();
+        assert!(
+            prior_user.starts_with("search\n\n[") && prior_user.ends_with(']'),
+            "the historical User message keeps its fixed timestamp suffix: {prior_user}"
+        );
         assert_eq!(history[2]["role"], "assistant");
         assert_eq!(
             history[2]["tool_calls"][0]["function"]["name"], "mcp__docs__search",
@@ -449,7 +453,7 @@ async fn an_mcp_app_tool_records_its_card_and_html() {
         assert_eq!(history[4]["content"], "done");
         let last_user = history[5]["content"].as_str().unwrap();
         assert!(
-            last_user == "hello again" || last_user.starts_with("hello again\n\n[Current date: "),
+            last_user.starts_with("hello again\n\n[") && last_user.ends_with(']'),
             "current trigger message reaches the Model: {last_user}"
         );
         assert!(

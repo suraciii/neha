@@ -2011,7 +2011,7 @@ fn a_greeting_mcp_error_is_bounded_to_one_kib_of_utf8() {
 }
 
 #[test]
-fn a_local_computers_managed_office_python_is_kept_until_cleared_disconnected_or_removed() {
+fn a_local_computers_managed_office_python_survives_a_transient_disconnect_until_removed() {
     let (links, computer, link, _outgoing) = connected();
     assert_eq!(
         links.local_office_python(computer),
@@ -2034,19 +2034,34 @@ fn a_local_computers_managed_office_python_is_kept_until_cleared_disconnected_or
     // Reconnecting with an old greeting replaces the link and clears it.
     link.set_office_python(Some(path.to_owned()));
     let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
-    let replacement = links.connect(computer, frames, AccessCapabilities::SUPPORTED);
+    let _replacement = links.connect(computer, frames, AccessCapabilities::SUPPORTED);
     assert_eq!(
         links.local_office_python(computer),
         None,
         "a replacement greeting without the field clears the old path"
     );
 
-    replacement.set_office_python(Some(path.to_owned()));
-    assert!(links.disconnect(&replacement));
+    // A handshake that declares the managed Python caches it; a transient
+    // disconnect preserves the cached path for the next prompt.
+    let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+    let declared = links.connect_with_hello_and_office_python(
+        computer,
+        frames,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        CHANNEL_VERSION,
+        None,
+        HelloMetadata::default(),
+        Some(path.to_owned()),
+    );
+    assert_eq!(links.local_office_python(computer), Some(path.to_owned()));
+    assert!(links.disconnect(&declared));
     assert_eq!(
         links.local_office_python(computer),
-        None,
-        "disconnecting clears the managed Python"
+        Some(path.to_owned()),
+        "a transient disconnect preserves the last declared managed Python"
     );
 
     let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
@@ -2058,6 +2073,65 @@ fn a_local_computers_managed_office_python_is_kept_until_cleared_disconnected_or
         None,
         "removing a Computer clears its managed Python"
     );
+}
+
+#[test]
+fn local_handshake_capabilities_survive_a_transient_disconnect_until_metadata_clears() {
+    let links = ComputerLinks::new();
+    let computer = Id::new();
+    let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+    let metadata = HelloMetadata {
+        capabilities: vec![neha::computer::FILE_EDIT_WINDOW_CAPABILITY.to_owned()],
+        ..HelloMetadata::default()
+    };
+    let screen = ScreenDeclaration {
+        available: Some(true),
+        local_viewing: true,
+        local_control: true,
+        apps: true,
+        has_app_driver: true,
+        ..ScreenDeclaration::default()
+    };
+    let link = links.connect_with_hello_and_office_python(
+        computer,
+        frames,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        screen,
+        CHANNEL_VERSION,
+        None,
+        metadata,
+        Some("/opt/office/bin/python".to_owned()),
+    );
+    assert!(links.supports_local_control(computer));
+    assert!(links.has_app_driver(computer, "local"));
+    assert_eq!(
+        links.local_office_python(computer).as_deref(),
+        Some("/opt/office/bin/python")
+    );
+    assert_eq!(links.supports_file_edit_window(computer), Some(true));
+
+    assert!(links.disconnect(&link));
+    assert!(links.supports_local_control(computer));
+    assert!(links.has_app_driver(computer, "local"));
+    assert_eq!(
+        links.local_office_python(computer).as_deref(),
+        Some("/opt/office/bin/python")
+    );
+    assert_eq!(links.supports_file_edit_window(computer), Some(true));
+
+    links.clear_metadata(computer);
+    assert!(!links.supports_local_control(computer));
+    assert!(!links.has_app_driver(computer, "local"));
+    assert_eq!(links.local_office_python(computer), None);
+    assert_eq!(links.supports_file_edit_window(computer), None);
+
+    let never_handshaked = Id::new();
+    assert!(!links.supports_local_control(never_handshaked));
+    assert!(!links.has_app_driver(never_handshaked, "local"));
+    assert_eq!(links.local_office_python(never_handshaked), None);
+    assert_eq!(links.supports_file_edit_window(never_handshaked), None);
 }
 
 #[test]

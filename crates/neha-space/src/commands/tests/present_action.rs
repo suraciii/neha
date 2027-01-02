@@ -1271,6 +1271,7 @@ async fn task_context_tracks_draft_alignment_parked_draft_and_claimed_delivery()
         None,
         None,
         &[],
+        neha_bot::run::HostedComputerAvailability::Available,
     )
     .await
     .expect("recovery snapshot succeeds for Draft alignment Run");

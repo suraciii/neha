@@ -700,6 +700,12 @@ pub struct ModelRequest {
     /// Only a conversational Run step that chose native search sets it;
     /// compaction, review, and assistance calls always pass `None`.
     pub native_web_search: Option<NativeWebSearchSpec>,
+    /// Where the static prefix of the system instruction ends, in bytes, when
+    /// the caller knows it.
+    ///
+    /// A protocol adapter may keep this stable prefix cached separately from
+    /// trailing per-record sections; `None` sends the system instruction whole.
+    pub static_system_bytes: Option<usize>,
 }
 
 /// One reply from a Model.

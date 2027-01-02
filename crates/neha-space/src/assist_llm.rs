@@ -620,6 +620,7 @@ impl Assist {
                 allow_empty: false,
                 cache_key: None,
                 disable_tools: false,
+                static_system_bytes: None,
                 vendor: target
                     .provider
                     .vendor

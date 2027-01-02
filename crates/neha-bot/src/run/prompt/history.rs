@@ -15,7 +15,7 @@ use crate::ports::BotBlobPort;
 use crate::run::journal::snapshot_bot_replied_since;
 use crate::run::journal::{summary_message, summary_up_to_at};
 use crate::run::lifecycle::PendingRun;
-use neha_record::state::{FileView, State};
+use neha_record::state::{FileView, RunView, State};
 use neha_record::store::ProjectedStore;
 use neha_record::store::read::{HistoryRequest, HistorySnapshot};
 
@@ -45,13 +45,93 @@ pub fn model_message_from_snapshot(
     message: &neha_record::state::MessageView,
     bot: Id,
 ) -> LoopMessage {
-    model_message_with_text(
+    let mut rendered = model_message_with_text(
         state,
         message,
         bot,
         snapshot_message_text(snapshot, state, message),
         snapshot.group,
-    )
+    );
+    append_message_time_note(&mut rendered, snapshot, state, message);
+    rendered
+}
+
+/// Returns the Run view for `run_id`, preferring Hot state and falling back to
+/// the cold snapshot.
+fn run_view<'a>(
+    snapshot: &'a HistorySnapshot,
+    state: &'a State,
+    run_id: Id,
+) -> Option<&'a RunView> {
+    state
+        .runs
+        .get(&run_id)
+        .or_else(|| snapshot.runs.get(&run_id))
+}
+
+/// Returns the compact minute-level local time note for one immutable Message
+/// timestamp, using the Run's session time zone (UTC when absent or invalid).
+fn message_time_note(at: Timestamp, time_zone: Option<&str>) -> Option<String> {
+    if at == Timestamp::UNIX_EPOCH {
+        return None;
+    }
+    let (local, zone) = match time_zone {
+        Some(zone) => match at.local_datetime(zone) {
+            Some(local) => (local, zone),
+            None => (at.local_datetime("UTC")?, "UTC"),
+        },
+        None => (at.local_datetime("UTC")?, "UTC"),
+    };
+    Some(format!(
+        "[{} ({}) {}, {zone}]",
+        local.date,
+        short_weekday(local.weekday),
+        local.time
+    ))
+}
+
+/// Returns the three-letter English weekday for one full weekday name.
+fn short_weekday(weekday: &str) -> &str {
+    match weekday {
+        "Monday" => "Mon",
+        "Tuesday" => "Tue",
+        "Wednesday" => "Wed",
+        "Thursday" => "Thu",
+        "Friday" => "Fri",
+        "Saturday" => "Sat",
+        "Sunday" => "Sun",
+        other => other,
+    }
+}
+
+/// Appends one note to a Message's content with the shared paragraph gap.
+fn append_note(content: &mut Option<String>, note: &str) {
+    let content = content.get_or_insert_default();
+    if !content.is_empty() {
+        content.push_str("\n\n");
+    }
+    content.push_str(note);
+}
+
+/// Appends the immutable timestamp suffix to a historical User Message.
+///
+/// The suffix derives only from the Message's own `at` and the Run's session
+/// time zone, so replaying the same Message in a later Run yields the same
+/// bytes. Bot-authored Messages carry no suffix.
+fn append_message_time_note(
+    message: &mut LoopMessage,
+    snapshot: &HistorySnapshot,
+    state: &State,
+    view: &neha_record::state::MessageView,
+) {
+    if !matches!(view.author, Author::User(_)) {
+        return;
+    }
+    let time_zone =
+        run_view(snapshot, state, snapshot.run).and_then(|run| run.session_time_zone.as_deref());
+    if let Some(note) = message_time_note(view.at, time_zone) {
+        append_note(&mut message.content, &note);
+    }
 }
 
 /// Whether this Message's own app state is part of the current Run's input.
@@ -447,16 +527,18 @@ pub fn history_messages_for_run(
     history_messages_from_snapshot(&snapshot, state.hot(), run_message, &HashMap::new())
 }
 
-/// Returns the deterministic date, local clock time, and timezone cue for an
-/// ordinary Run's trigger Message, derived strictly from the Run's enqueue time
-/// (falling back to the recorded trigger Message timestamp) and the Run's
-/// recorded session timezone (never wall-clock time).
+/// Returns the current date, local clock time, and timezone cue for a wake Run
+/// that reuses an older anchor Message (`BoardTask`, `SubagentDelivery`, or a
+/// synthetic background input), derived from the Run's enqueue time (falling
+/// back to the recorded trigger Message timestamp) and the Run's recorded
+/// session timezone (never wall-clock time).
 ///
-/// Automation Runs already carry their full scheduled and current timestamp,
-/// ProcessEvent Runs append an independent wake turn, and placeholder epoch
-/// timestamps (`UNIX_EPOCH`) emit no date/time cue. A SubagentDelivery Run
-/// reuses its parent's anchor Message and keeps the date-only cue on that
-/// anchor so each delivery never changes the cached history prefix.
+/// The cue rides an independent trailing User turn instead of mutating the
+/// historical anchor Message, so the cached history prefix stays byte-stable.
+/// Ordinary User Runs take their fixed timestamp suffix from the trigger
+/// Message itself; Automation Runs already carry their scheduled/current
+/// timestamp and ProcessEvent Runs append their own wake turn, so both return
+/// `None`.
 pub(super) fn trigger_date_note(
     snapshot: &HistorySnapshot,
     state: &State,
@@ -466,50 +548,31 @@ pub(super) fn trigger_date_note(
     if trigger.at == Timestamp::UNIX_EPOCH {
         return None;
     }
-    let run = state
-        .runs
-        .get(&run_id)
-        .or_else(|| snapshot.runs.get(&run_id));
-    if run.is_some_and(|run| matches!(run.origin, RunOrigin::Automation | RunOrigin::ProcessEvent))
-    {
+    let run = run_view(snapshot, state, run_id)?;
+    let is_wake = match run.origin {
+        RunOrigin::Automation | RunOrigin::ProcessEvent => return None,
+        RunOrigin::BoardTask | RunOrigin::SubagentDelivery => true,
+        RunOrigin::User => run.input.is_some(),
+        RunOrigin::Subagent => false,
+    };
+    if !is_wake {
         return None;
     }
-    let origin = run.map(|run| run.origin);
-    let (at, include_time) = if origin == Some(RunOrigin::SubagentDelivery) {
-        (trigger.at, false)
-    } else {
-        let queued_at = run
-            .and_then(|run| run.queued_at)
-            .filter(|at| *at != Timestamp::UNIX_EPOCH);
-        (queued_at.unwrap_or(trigger.at), true)
-    };
-    if let Some(tz) = run.and_then(|run| run.session_time_zone.as_deref())
+    let queued_at = run.queued_at.filter(|at| *at != Timestamp::UNIX_EPOCH);
+    let at = queued_at.unwrap_or(trigger.at);
+    if let Some(tz) = run.session_time_zone.as_deref()
         && let Some(local) = at.local_datetime(tz)
     {
-        return Some(if include_time {
-            format!(
-                "[Current date: {} ({}) {}, timezone: {tz}]",
-                local.date, local.weekday, local.time
-            )
-        } else {
-            format!(
-                "[Current date: {} ({}), timezone: {tz}]",
-                local.date, local.weekday
-            )
-        });
+        return Some(format!(
+            "[Current date: {} ({}) {}, timezone: {tz}]",
+            local.date, local.weekday, local.time
+        ));
     }
     let local = at.local_datetime("UTC")?;
-    Some(if include_time {
-        format!(
-            "[Current date: {} ({}) {}, timezone: UTC]",
-            local.date, local.weekday, local.time
-        )
-    } else {
-        format!(
-            "[Current date: {} ({}), timezone: UTC]",
-            local.date, local.weekday
-        )
-    })
+    Some(format!(
+        "[Current date: {} ({}) {}, timezone: UTC]",
+        local.date, local.weekday, local.time
+    ))
 }
 
 /// Builds history only from the rows in one projected snapshot.
@@ -534,9 +597,7 @@ pub fn history_messages_from_snapshot(
     // wrote. Its text is a new User turn at the end of the Conversation; it is
     // never spliced into the Message that anchors the Run, which would break
     // the cached prefix and leave the turn's order confusing.
-    let process_event = snapshot
-        .runs
-        .get(&snapshot.run)
+    let process_event = run_view(snapshot, state, snapshot.run)
         .is_some_and(|run| run.origin == neha::record::RunOrigin::ProcessEvent);
     let (summary, messages) = history_parts(snapshot, thread);
     let mut history = Vec::with_capacity(messages.len() + 1);
@@ -560,9 +621,9 @@ pub fn history_messages_from_snapshot(
                 .and_then(|handoff| handoff.path.last())
                 == Some(&snapshot.bot);
         if current_handoff {
-            history.push(LoopMessage::user(snapshot_message_text(
-                snapshot, state, message,
-            )));
+            let mut rendered = LoopMessage::user(snapshot_message_text(snapshot, state, message));
+            append_message_time_note(&mut rendered, snapshot, state, message);
+            history.push(rendered);
         } else {
             history.push(model_message_from_snapshot(
                 snapshot,
@@ -579,16 +640,13 @@ pub fn history_messages_from_snapshot(
     // appends its instruction as the final User turn instead of modifying the
     // historical anchor Message in the middle of the cached prefix.
     let synthetic_input = !process_event
-        && snapshot
-            .runs
-            .get(&snapshot.run)
-            .is_some_and(|run| run.input.is_some());
-    // Attach the deterministic date/timezone reference onto the trigger User
-    // turn so the Model can judge memory dates and relative time words without
-    // changing the frozen system prompt prefix across days. For a synthetic
-    // background input, attach it to the appended final User turn below instead
-    // of mutating the historical anchor Message mid-prefix.
+        && run_view(snapshot, state, snapshot.run).is_some_and(|run| run.input.is_some());
+    // A wake Run that reuses an older anchor Message carries its current
+    // date/time on an independent trailing User turn instead of mutating the
+    // historical anchor Message. A synthetic background input already appends
+    // its own trailing User turn below, so the cue rides that turn.
     let mut deferred_date_note = None;
+    let mut trailing_date_note = None;
     if let Some(run_msg_id) = run_message
         && !process_event
         && let Some(trigger_msg) = snapshot.message(run_msg_id)
@@ -596,24 +654,15 @@ pub fn history_messages_from_snapshot(
     {
         if synthetic_input {
             deferred_date_note = Some(date_note);
-        } else if let Some(message) = trigger_index.map(|index| &mut history[index])
-            && message.role == LoopRole::User
-        {
-            let content = message.content.get_or_insert_default();
-            if !content.is_empty() {
-                content.push_str("\n\n");
-            }
-            content.push_str(&date_note);
+        } else {
+            trailing_date_note = Some(date_note);
         }
     }
     // The Run's trigger input rides its first User Message: the system prompt
     // stays byte-identical across consecutive Runs in one Conversation. A Run
     // without a recorded trigger Message (Automation) reads the same
     // sections as a final User turn instead.
-    let run = state
-        .runs
-        .get(&snapshot.run)
-        .or_else(|| snapshot.runs.get(&snapshot.run));
+    let run = run_view(snapshot, state, snapshot.run);
     if run_message.is_some()
         && !process_event
         && let Some(trigger) = run_trigger_prompt_for_run_view(
@@ -636,10 +685,8 @@ pub fn history_messages_from_snapshot(
         }
     }
     if process_event
-        && let Some(input) = snapshot
-            .runs
-            .get(&snapshot.run)
-            .and_then(|run| run.input.clone())
+        && let Some(input) =
+            run_view(snapshot, state, snapshot.run).and_then(|run| run.input.clone())
     {
         history.push(LoopMessage::user(input));
     }
@@ -651,10 +698,8 @@ pub fn history_messages_from_snapshot(
     // and a Subagent input is read by `subagent_history_from_snapshot`, so no
     // existing Run gains a turn here.
     if !process_event
-        && let Some(mut input) = snapshot
-            .runs
-            .get(&snapshot.run)
-            .and_then(|run| run.input.clone())
+        && let Some(mut input) =
+            run_view(snapshot, state, snapshot.run).and_then(|run| run.input.clone())
     {
         if let Some(date_note) = deferred_date_note {
             if !input.is_empty() {
@@ -663,6 +708,9 @@ pub fn history_messages_from_snapshot(
             input.push_str(&date_note);
         }
         history.push(LoopMessage::user(input));
+    }
+    if let Some(date_note) = trailing_date_note {
+        history.push(LoopMessage::user(date_note));
     }
 
     history
