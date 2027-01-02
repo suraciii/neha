@@ -4,6 +4,7 @@ import { type MessageKey, t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import CopyableValue from "@/shared/ui/CopyableValue";
+import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -37,17 +38,21 @@ export interface PluginConnectionProps {
   ) => Promise<ServerOAuthInfo | null>;
   onOAuthClientSet: (
     server: string,
+    scope: "user" | "space",
     clientId: string,
     clientSecret: string | null,
     scopes: string | null,
     authMethod: OAuthAuthMethod,
     sendResource: boolean,
   ) => Promise<boolean>;
-  onOAuthClientClear: (server: string) => Promise<boolean>;
+  onOAuthClientClear: (server: string, scope: "user" | "space") => Promise<boolean>;
   /** Receives the latest silent OAuth probe result per server, when the parent
    * shares it with another section on the page. */
   onOAuthProbe?: (server: string, info: ServerOAuthInfo | null) => void;
 }
+
+type OAuthClientTarget = "user" | "space";
+type OAuthClientView = NonNullable<McpServer["oauth_client"]>;
 
 function run(action: () => Promise<void>) {
   void action().catch(() => undefined);
@@ -57,6 +62,264 @@ function authMethodLabel(method: OAuthAuthMethod): string {
   if (method === "none") return t("plugins.connection.oauth.method.none");
   if (method === "client_secret_post") return t("plugins.connection.oauth.method.post");
   return t("plugins.connection.oauth.method.basic");
+}
+
+function sourceLabel(source: OAuthClientView["source"]): string {
+  if (source === "deployment") return t("plugins.connection.oauth.source.deployment");
+  if (source === "user") return t("plugins.connection.oauth.source.user");
+  return t("plugins.connection.oauth.source.space");
+}
+
+function OAuthClientFacts(props: { client: OAuthClientView }) {
+  return (
+    <div class="facts plugin-connections__oauth-facts">
+      <div class="fact">
+        <span class="fact__label">{t("plugins.connection.oauth.clientId")}</span>
+        <span class="fact__value mono">{props.client.client_id}</span>
+      </div>
+      <div class="fact">
+        <span class="fact__label">{t("plugins.connection.oauth.clientSecret")}</span>
+        <span class="fact__value">
+          {props.client.has_secret
+            ? t("plugins.connection.oauth.secretSet")
+            : t("plugins.connection.oauth.secretNone")}
+        </span>
+      </div>
+      <div class="fact">
+        <span class="fact__label">{t("plugins.connection.oauth.authMethod")}</span>
+        <span class="fact__value">{authMethodLabel(props.client.auth_method)}</span>
+      </div>
+      <div class="fact">
+        <span class="fact__label">{t("plugins.connection.oauth.resource")}</span>
+        <span class="fact__value">
+          {props.client.send_resource
+            ? t("plugins.connection.oauth.resource.sent")
+            : t("plugins.connection.oauth.resource.notSent")}
+        </span>
+      </div>
+      <div class="fact">
+        <span class="fact__label">{t("plugins.connection.oauth.scopes")}</span>
+        <span class="fact__value mono">
+          {props.client.scopes ?? t("plugins.connection.oauth.scopesDiscovery")}
+        </span>
+      </div>
+      <div class="fact">
+        <span class="fact__label">{t("plugins.connection.oauth.source")}</span>
+        <span class="fact__value">{sourceLabel(props.client.source)}</span>
+      </div>
+    </div>
+  );
+}
+
+interface OAuthClientEditorProps {
+  server: McpServer;
+  target: OAuthClientTarget;
+  client: OAuthClientView | undefined;
+  busy: boolean;
+  namePrefix: string;
+  saveLabel: string;
+  clearLabel: string;
+  clearAriaLabel: string;
+  clearHint: string;
+  showClear: boolean;
+  onOAuthClientSet: PluginConnectionProps["onOAuthClientSet"];
+  onOAuthClientClear: PluginConnectionProps["onOAuthClientClear"];
+  onSaved: () => void;
+}
+
+function OAuthClientEditor(props: OAuthClientEditorProps) {
+  const [clientId, setClientId] = createSignal(props.client?.client_id ?? "");
+  const [secret, setSecret] = createSignal("");
+  const [scopes, setScopes] = createSignal(props.client?.scopes ?? "");
+  const [authMethod, setAuthMethod] = createSignal<OAuthAuthMethod>(
+    props.client?.auth_method ?? "client_secret_basic",
+  );
+  const [sendResource, setSendResource] = createSignal(props.client?.send_resource ?? true);
+  // A fresh form keeps its hint neutral until the reader edits or submits it:
+  // the default confidential method must not read as an error before they act.
+  const [interacted, setInteracted] = createSignal(false);
+  const [clearArmed, setClearArmed] = createSignal(false);
+  // A confidential client needs its secret submitted with every save: the
+  // Space stores the whole configuration at once, so an empty field is a
+  // public client, never "keep the stored secret".
+  const needsSecret = () => authMethod() !== "none" && secret() === "";
+  // While a save is in flight the secret field is intentionally empty, so the
+  // prompt waits for the answer instead of flickering during the request.
+  const showSecretRequired = () => !props.busy && needsSecret() && interacted();
+  const secretHint = () =>
+    showSecretRequired()
+      ? t("plugins.connection.oauth.secretRequired")
+      : t("plugins.connection.oauth.clientSecretHint");
+
+  function chooseAuthMethod(method: OAuthAuthMethod) {
+    setInteracted(true);
+    setAuthMethod(method);
+    if (method === "none") setSecret("");
+  }
+
+  async function save(event: SubmitEvent) {
+    event.preventDefault();
+    if (props.busy) return;
+    setInteracted(true);
+    const value = clientId().trim();
+    if (value === "" || needsSecret()) return;
+    const clientSecret = secret();
+    const scopeList = scopes().trim();
+    const method = authMethod();
+    const send = sendResource();
+    // The secret never outlives the submit: no signal keeps it, so no retry,
+    // re-render, or later read can show it again.
+    setSecret("");
+    const saved = await props.onOAuthClientSet(
+      props.server.server,
+      props.target,
+      value,
+      clientSecret === "" ? null : clientSecret,
+      scopeList === "" ? null : scopeList,
+      method,
+      send,
+    );
+    if (!saved) return;
+    setInteracted(false);
+    setClientId("");
+    setScopes("");
+    setAuthMethod("client_secret_basic");
+    setSendResource(true);
+    props.onSaved();
+  }
+
+  async function clear(): Promise<void> {
+    if (props.busy) return;
+    const cleared = await props.onOAuthClientClear(props.server.server, props.target);
+    if (!cleared) return;
+    setInteracted(false);
+    setClearArmed(false);
+    setSecret("");
+    setClientId("");
+    setScopes("");
+    setAuthMethod("client_secret_basic");
+    setSendResource(true);
+    props.onSaved();
+  }
+
+  return (
+    <form
+      class="plugin-connections__oauth-form"
+      data-form={`${props.namePrefix}-client-${props.server.server}`}
+      onSubmit={(event) => void save(event)}
+    >
+      <div class="field-row">
+        <Field label={t("plugins.connection.oauth.clientId")}>
+          <Input
+            name={`${props.namePrefix}_client_id_${props.server.server}`}
+            autocomplete="off"
+            value={clientId()}
+            onInput={(event) => {
+              setInteracted(true);
+              setClientId(event.currentTarget.value);
+            }}
+          />
+        </Field>
+        <Field
+          label={t("plugins.connection.oauth.clientSecret")}
+          hint={secretHint()}
+          hintWarn={showSecretRequired()}
+        >
+          <PasswordInput
+            name={`${props.namePrefix}_client_secret_${props.server.server}`}
+            autocomplete="off"
+            disabled={authMethod() === "none"}
+            value={secret()}
+            onInput={(event) => {
+              setInteracted(true);
+              setSecret(event.currentTarget.value);
+            }}
+            showLabel={t("common.showSecret")}
+            hideLabel={t("common.hideSecret")}
+          />
+        </Field>
+      </div>
+      <Field
+        label={t("plugins.connection.oauth.authMethod")}
+        hint={t("plugins.connection.oauth.authMethodHint")}
+      >
+        <SegmentedControl<OAuthAuthMethod>
+          label={t("plugins.connection.oauth.authMethod")}
+          value={authMethod()}
+          disabled={props.busy}
+          items={[
+            {
+              value: "none",
+              label: t("plugins.connection.oauth.method.short.none"),
+            },
+            {
+              value: "client_secret_basic",
+              label: t("plugins.connection.oauth.method.short.basic"),
+            },
+            {
+              value: "client_secret_post",
+              label: t("plugins.connection.oauth.method.short.post"),
+            },
+          ]}
+          onChange={chooseAuthMethod}
+        />
+      </Field>
+      <Field hint={t("plugins.connection.oauth.sendResourceHint")}>
+        <Checkbox
+          name={`${props.namePrefix}_client_send_resource_${props.server.server}`}
+          checked={sendResource()}
+          disabled={props.busy}
+          ariaLabel={t("plugins.connection.oauth.sendResource")}
+          onChange={(checked) => {
+            setInteracted(true);
+            setSendResource(checked);
+          }}
+        >
+          <span>{t("plugins.connection.oauth.sendResource")}</span>
+        </Checkbox>
+      </Field>
+      <Field
+        label={t("plugins.connection.oauth.scopes")}
+        hint={t("plugins.connection.oauth.scopesHint")}
+      >
+        <Input
+          name={`${props.namePrefix}_client_scopes_${props.server.server}`}
+          autocomplete="off"
+          value={scopes()}
+          onInput={(event) => {
+            setInteracted(true);
+            setScopes(event.currentTarget.value);
+          }}
+        />
+      </Field>
+      <div class="plugin-connections__oauth-actions">
+        <Button
+          variant="primary"
+          size="sm"
+          type="submit"
+          disabled={props.busy || clientId().trim() === "" || needsSecret()}
+        >
+          {props.busy ? t("common.working") : props.saveLabel}
+        </Button>
+        <Show when={props.showClear}>
+          <InlineConfirm
+            armed={clearArmed()}
+            label={props.clearLabel}
+            ariaLabel={props.clearAriaLabel}
+            confirmLabel={props.clearLabel}
+            hint={props.clearHint}
+            disabled={props.busy}
+            actionSize="sm"
+            onArm={() => setClearArmed(true)}
+            onCancel={() => setClearArmed(false)}
+            onConfirm={async () => {
+              await clear();
+            }}
+          />
+        </Show>
+      </div>
+    </form>
+  );
 }
 
 const BUILTIN_TOKEN_GUIDANCE: Readonly<
@@ -88,26 +351,16 @@ export function oauthTokenPreferred(server: McpServer, info: ServerOAuthInfo | u
 }
 
 // A package's MCP connections. Every signed-in member may attach their own
-// credential; only an Admin in a multi-member Space chooses Space access, and a
-// one-person Local Deployment never offers that choice. The OAuth client an
-// HTTP server signs in with is Admin-only, and it stays folded so the
-// one-button sign-in remains the surface everyone reads.
+// credential and configure their own OAuth app on a Space server; only an
+// Admin in a multi-member Space chooses Space access or configures the shared
+// Space OAuth app, which stays in a folded admin section. A one-person Local
+// Deployment never offers that choice.
 export default function PluginConnection(props: PluginConnectionProps) {
   const [connecting, setConnecting] = createSignal<string | null>(null);
   const [token, setToken] = createSignal("");
   const [oauthOpen, setOAuthOpen] = createSignal<string | null>(null);
   const [oauthInfo, setOAuthInfo] = createSignal<ServerOAuthInfo | null>(null);
   const [oauthLoading, setOAuthLoading] = createSignal(false);
-  const [oauthClientId, setOAuthClientId] = createSignal("");
-  const [oauthSecret, setOAuthSecret] = createSignal("");
-  const [oauthScopes, setOAuthScopes] = createSignal("");
-  const [oauthAuthMethod, setOAuthAuthMethod] =
-    createSignal<OAuthAuthMethod>("client_secret_basic");
-  const [oauthSendResource, setOAuthSendResource] = createSignal(true);
-  // A fresh form keeps its hint neutral until the reader edits or submits it:
-  // the default confidential method must not read as an error before they act.
-  const [oauthInteracted, setOAuthInteracted] = createSignal(false);
-  const [clearArmed, setClearArmed] = createSignal(false);
   // Cached OAuth capability answers for unconnected auth_required servers so a
   // server without dynamic registration or CIMD prioritizes Access Token first
   // without forcing the user into folded OAuth client settings.
@@ -135,8 +388,20 @@ export default function PluginConnection(props: PluginConnectionProps) {
   const connectable = (server: McpServer) =>
     server.scope === "space" || server.by === props.accountId;
   const http = (server: McpServer) => server.transport !== "stdio" && server.url !== null;
-  const oauthSettings = (server: McpServer) =>
-    (props.isAdmin || (server.scope === "user" && server.by === props.accountId)) && http(server);
+  const oauthSettings = (server: McpServer) => connectable(server) && http(server);
+  const personalOAuthClient = (server: McpServer): OAuthClientView | undefined =>
+    server.scope === "space"
+      ? server.oauth_client?.source === "user"
+        ? server.oauth_client
+        : undefined
+      : server.oauth_client;
+  const spaceOAuthClient = (server: McpServer): OAuthClientView | undefined =>
+    server.space_oauth_client ??
+    (server.oauth_client?.source === "user" ? undefined : server.oauth_client);
+  const showPersonalClear = (server: McpServer) =>
+    server.scope === "space"
+      ? server.oauth_client?.source === "user"
+      : server.oauth_client?.source === "space";
   const tokenPreferred = (server: McpServer) =>
     oauthTokenPreferred(server, probedOAuth()[server.server]);
   const rememberProbedOAuth = (server: string, info: ServerOAuthInfo) => {
@@ -149,9 +414,10 @@ export default function PluginConnection(props: PluginConnectionProps) {
     props.packageSource === "builtin://official" && props.packageName !== undefined
       ? (BUILTIN_TOKEN_GUIDANCE[props.packageName] ?? null)
       : null;
-  // A sign-in can only start when discovery registers the client, an Admin
-  // configured one, or the server accepts a Client ID Metadata Document on a
-  // public HTTPS origin. Until the settings are read the hint stays away.
+  // A sign-in can only start when discovery registers the client, a configured
+  // client applies to the reader, or the server accepts a Client ID Metadata
+  // Document on a public HTTPS origin. Until the settings are read the hint
+  // stays away.
   const needsClient = (server: string) => {
     const info = oauthInfo();
     return (
@@ -162,13 +428,6 @@ export default function PluginConnection(props: PluginConnectionProps) {
       info.reason === "client_required"
     );
   };
-  // A confidential client needs its secret submitted with every save: the
-  // Space stores the whole configuration at once, so an empty field is a
-  // public client, never "keep the stored secret".
-  const needsSecret = () => oauthAuthMethod() !== "none" && oauthSecret() === "";
-  // While a save is in flight the secret field is intentionally empty, so the
-  // prompt waits for the answer instead of flickering during the request.
-  const showSecretRequired = () => !props.busy && needsSecret() && oauthInteracted();
 
   let lastResetSignature: string | undefined;
   createEffect(
@@ -268,22 +527,14 @@ export default function PluginConnection(props: PluginConnectionProps) {
 
   function toggleOAuth(server: McpServer) {
     if (props.busy) return;
-    setOAuthInteracted(false);
     const open = oauthOpen() === server.server;
     setOAuthOpen(open ? null : server.server);
-    setClearArmed(false);
-    setOAuthSecret("");
     setOAuthInfo(null);
     if (open) {
       oauthLoadSeq += 1;
       setOAuthLoading(false);
       return;
     }
-    setOAuthLoading(true);
-    setOAuthClientId(server.oauth_client?.client_id ?? "");
-    setOAuthScopes(server.oauth_client?.scopes ?? "");
-    setOAuthAuthMethod(server.oauth_client?.auth_method ?? "client_secret_basic");
-    setOAuthSendResource(server.oauth_client?.send_resource ?? true);
     void loadOAuthInfo(server.server);
   }
 
@@ -306,63 +557,6 @@ export default function PluginConnection(props: PluginConnectionProps) {
         setOAuthLoading(false);
       }
     }
-  }
-
-  async function saveOAuth(event: SubmitEvent, server: McpServer) {
-    event.preventDefault();
-    if (props.busy) return;
-    setOAuthInteracted(true);
-    const clientId = oauthClientId().trim();
-    if (clientId === "") return;
-    if (needsSecret()) return;
-    const secret = oauthSecret();
-    const scopes = oauthScopes().trim();
-    const authMethod = oauthAuthMethod();
-    const sendResource = oauthSendResource();
-    // The secret never outlives the submit: no signal keeps it, so no retry,
-    // re-render, or later read can show it again.
-    setOAuthSecret("");
-    const saved = await props.onOAuthClientSet(
-      server.server,
-      clientId,
-      secret === "" ? null : secret,
-      scopes === "" ? null : scopes,
-      authMethod,
-      sendResource,
-    );
-    if (!saved) return;
-    setOAuthInteracted(false);
-    setOAuthClientId("");
-    setOAuthScopes("");
-    setOAuthAuthMethod("client_secret_basic");
-    setOAuthSendResource(true);
-    void loadOAuthInfo(server.server, true);
-  }
-
-  async function clearOAuth(server: McpServer): Promise<void> {
-    if (props.busy) return;
-    const cleared = await props.onOAuthClientClear(server.server);
-    if (!cleared) return;
-    setOAuthInteracted(false);
-    setClearArmed(false);
-    setOAuthSecret("");
-    setOAuthClientId("");
-    setOAuthScopes("");
-    setOAuthAuthMethod("client_secret_basic");
-    setOAuthSendResource(true);
-    void loadOAuthInfo(server.server, true);
-  }
-
-  function chooseAuthMethod(method: OAuthAuthMethod) {
-    setOAuthInteracted(true);
-    setOAuthAuthMethod(method);
-    if (method === "none") setOAuthSecret("");
-  }
-
-  function secretHint(): string {
-    return showSecretRequired()
-      ? t("plugins.connection.oauth.secretRequired")
-      : t("plugins.connection.oauth.clientSecretHint");
   }
 
   return (
@@ -578,227 +772,154 @@ export default function PluginConnection(props: PluginConnectionProps) {
                     {t("plugins.connection.oauth.clientRequired")}
                   </p>
                 </Show>
-                <Show
-                  when={server.oauth_client}
-                  fallback={<p class="field__hint">{t("plugins.connection.oauth.noClient")}</p>}
-                >
-                  {(client) => (
-                    <div class="facts plugin-connections__oauth-facts">
-                      <div class="fact">
-                        <span class="fact__label">{t("plugins.connection.oauth.clientId")}</span>
-                        <span class="fact__value mono">{client().client_id}</span>
-                      </div>
-                      <div class="fact">
-                        <span class="fact__label">
-                          {t("plugins.connection.oauth.clientSecret")}
-                        </span>
-                        <span class="fact__value">
-                          {client().has_secret
-                            ? t("plugins.connection.oauth.secretSet")
-                            : t("plugins.connection.oauth.secretNone")}
-                        </span>
-                      </div>
-                      <div class="fact">
-                        <span class="fact__label">{t("plugins.connection.oauth.authMethod")}</span>
-                        <span class="fact__value">{authMethodLabel(client().auth_method)}</span>
-                      </div>
-                      <div class="fact">
-                        <span class="fact__label">{t("plugins.connection.oauth.resource")}</span>
-                        <span class="fact__value">
-                          {client().send_resource
-                            ? t("plugins.connection.oauth.resource.sent")
-                            : t("plugins.connection.oauth.resource.notSent")}
-                        </span>
-                      </div>
-                      <div class="fact">
-                        <span class="fact__label">{t("plugins.connection.oauth.scopes")}</span>
-                        <span class="fact__value mono">
-                          {client().scopes ?? t("plugins.connection.oauth.scopesDiscovery")}
-                        </span>
-                      </div>
-                      <div class="fact">
-                        <span class="fact__label">{t("plugins.connection.oauth.source")}</span>
-                        <span class="fact__value">
-                          {client().source === "deployment"
-                            ? t("plugins.connection.oauth.source.deployment")
-                            : t("plugins.connection.oauth.source.space")}
-                        </span>
-                      </div>
-                    </div>
-                  )}
-                </Show>
-                <Show when={server.oauth_client?.source === "deployment"}>
-                  <p class="field__hint">{t("plugins.connection.oauth.deploymentNote")}</p>
-                </Show>
-                <div class="plugin-connections__oauth-redirect">
-                  <span class="field__label">{t("plugins.connection.oauth.redirectUri")}</span>
+                <div class="plugin-connections__oauth-personal" data-oauth-personal={server.server}>
+                  <Show when={server.scope === "space"}>
+                    <h4 class="field__label">{t("plugins.connection.oauth.personalTitle")}</h4>
+                    <p class="field__hint">{t("plugins.connection.oauth.personalHint")}</p>
+                  </Show>
                   <Show
-                    when={!oauthLoading()}
+                    when={personalOAuthClient(server)}
                     fallback={
-                      <p class="field__hint" role="status">
-                        {t("plugins.connection.oauth.loading")}
-                      </p>
+                      <Show
+                        when={server.scope === "space" && spaceOAuthClient(server)}
+                        fallback={
+                          <p class="field__hint">{t("plugins.connection.oauth.noClient")}</p>
+                        }
+                      >
+                        {(client) => (
+                          <p class="field__hint">
+                            {t("plugins.connection.oauth.fallbackHint", {
+                              source: sourceLabel(client().source),
+                            })}
+                          </p>
+                        )}
+                      </Show>
                     }
                   >
+                    {(client) => <OAuthClientFacts client={client()} />}
+                  </Show>
+                  <div class="plugin-connections__oauth-redirect">
+                    <span class="field__label">{t("plugins.connection.oauth.redirectUri")}</span>
                     <Show
-                      when={oauthInfo()}
+                      when={!oauthLoading()}
                       fallback={
                         <p class="field__hint" role="status">
-                          {t("plugins.connection.oauth.infoFailed")}
+                          {t("plugins.connection.oauth.loading")}
                         </p>
                       }
                     >
-                      {(info) => (
-                        <CopyableValue
-                          value={info().redirect_uri}
-                          copyLabel={t("plugins.connection.oauth.copy")}
-                          copiedLabel={t("plugins.connection.oauth.copied")}
-                          failedLabel={t("plugins.connection.oauth.copyFailed")}
-                        />
-                      )}
-                    </Show>
-                  </Show>
-                </div>
-                <Show when={builtinGithub()}>
-                  <div class="plugin-connections__oauth-guide" data-oauth-guide="github">
-                    <p class="field__hint">
-                      {t("plugins.connection.oauth.githubGuide")}{" "}
-                      <a
-                        class="plugin-connections__token-link"
-                        href={GITHUB_OAUTH_APP_URL}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                      <Show
+                        when={oauthInfo()}
+                        fallback={
+                          <p class="field__hint" role="status">
+                            {t("plugins.connection.oauth.infoFailed")}
+                          </p>
+                        }
                       >
-                        {t("plugins.connection.oauth.githubGuideLink")}
-                        <Icon name="external" size="sm" />
-                      </a>
-                    </p>
-                    <p class="field__hint">
-                      {t("plugins.connection.oauth.githubGuideScopes", {
-                        scopes: GITHUB_OAUTH_SCOPES,
-                        offlineAccess: GITHUB_OAUTH_OFFLINE_SCOPE,
-                      })}
-                    </p>
-                  </div>
-                </Show>
-                <form
-                  class="plugin-connections__oauth-form"
-                  data-form={`oauth-client-${server.server}`}
-                  onSubmit={(event) => void saveOAuth(event, server)}
-                >
-                  <div class="field-row">
-                    <Field label={t("plugins.connection.oauth.clientId")}>
-                      <Input
-                        name={`oauth_client_id_${server.server}`}
-                        autocomplete="off"
-                        value={oauthClientId()}
-                        onInput={(event) => {
-                          setOAuthInteracted(true);
-                          setOAuthClientId(event.currentTarget.value);
-                        }}
-                      />
-                    </Field>
-                    <Field
-                      label={t("plugins.connection.oauth.clientSecret")}
-                      hint={secretHint()}
-                      hintWarn={showSecretRequired()}
-                    >
-                      <PasswordInput
-                        name={`oauth_client_secret_${server.server}`}
-                        autocomplete="off"
-                        disabled={oauthAuthMethod() === "none"}
-                        value={oauthSecret()}
-                        onInput={(event) => {
-                          setOAuthInteracted(true);
-                          setOAuthSecret(event.currentTarget.value);
-                        }}
-                        showLabel={t("common.showSecret")}
-                        hideLabel={t("common.hideSecret")}
-                      />
-                    </Field>
-                  </div>
-                  <Field
-                    label={t("plugins.connection.oauth.authMethod")}
-                    hint={t("plugins.connection.oauth.authMethodHint")}
-                  >
-                    <SegmentedControl<OAuthAuthMethod>
-                      label={t("plugins.connection.oauth.authMethod")}
-                      value={oauthAuthMethod()}
-                      disabled={props.busy}
-                      items={[
-                        {
-                          value: "none",
-                          label: t("plugins.connection.oauth.method.short.none"),
-                        },
-                        {
-                          value: "client_secret_basic",
-                          label: t("plugins.connection.oauth.method.short.basic"),
-                        },
-                        {
-                          value: "client_secret_post",
-                          label: t("plugins.connection.oauth.method.short.post"),
-                        },
-                      ]}
-                      onChange={chooseAuthMethod}
-                    />
-                  </Field>
-                  <Field hint={t("plugins.connection.oauth.sendResourceHint")}>
-                    <Checkbox
-                      name={`oauth_client_send_resource_${server.server}`}
-                      checked={oauthSendResource()}
-                      disabled={props.busy}
-                      ariaLabel={t("plugins.connection.oauth.sendResource")}
-                      onChange={(checked) => {
-                        setOAuthInteracted(true);
-                        setOAuthSendResource(checked);
-                      }}
-                    >
-                      <span>{t("plugins.connection.oauth.sendResource")}</span>
-                    </Checkbox>
-                  </Field>
-                  <Field
-                    label={t("plugins.connection.oauth.scopes")}
-                    hint={t("plugins.connection.oauth.scopesHint")}
-                  >
-                    <Input
-                      name={`oauth_client_scopes_${server.server}`}
-                      autocomplete="off"
-                      value={oauthScopes()}
-                      onInput={(event) => {
-                        setOAuthInteracted(true);
-                        setOAuthScopes(event.currentTarget.value);
-                      }}
-                    />
-                  </Field>
-                  <div class="plugin-connections__oauth-actions">
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      type="submit"
-                      disabled={props.busy || oauthClientId().trim() === "" || needsSecret()}
-                    >
-                      {props.busy ? t("common.working") : t("plugins.connection.oauth.save")}
-                    </Button>
-                    <Show when={server.oauth_client?.source === "space"}>
-                      <InlineConfirm
-                        armed={clearArmed()}
-                        label={t("plugins.connection.oauth.clear")}
-                        ariaLabel={t("plugins.connection.oauth.clearNamed", {
-                          name: server.name,
-                        })}
-                        confirmLabel={t("plugins.connection.oauth.clear")}
-                        hint={t("plugins.connection.oauth.clearHint")}
-                        disabled={props.busy}
-                        actionSize="sm"
-                        onArm={() => setClearArmed(true)}
-                        onCancel={() => setClearArmed(false)}
-                        onConfirm={async () => {
-                          await clearOAuth(server);
-                        }}
-                      />
+                        {(info) => (
+                          <CopyableValue
+                            value={info().redirect_uri}
+                            copyLabel={t("plugins.connection.oauth.copy")}
+                            copiedLabel={t("plugins.connection.oauth.copied")}
+                            failedLabel={t("plugins.connection.oauth.copyFailed")}
+                          />
+                        )}
+                      </Show>
                     </Show>
                   </div>
-                </form>
+                  <Show when={builtinGithub()}>
+                    <div class="plugin-connections__oauth-guide" data-oauth-guide="github">
+                      <p class="field__hint">
+                        {t("plugins.connection.oauth.githubGuide")}{" "}
+                        <a
+                          class="plugin-connections__token-link"
+                          href={GITHUB_OAUTH_APP_URL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {t("plugins.connection.oauth.githubGuideLink")}
+                          <Icon name="external" size="sm" />
+                        </a>
+                      </p>
+                      <p class="field__hint">
+                        {t("plugins.connection.oauth.githubGuideScopes", {
+                          scopes: GITHUB_OAUTH_SCOPES,
+                          offlineAccess: GITHUB_OAUTH_OFFLINE_SCOPE,
+                        })}
+                      </p>
+                    </div>
+                  </Show>
+                  <OAuthClientEditor
+                    server={server}
+                    target="user"
+                    client={personalOAuthClient(server)}
+                    busy={props.busy}
+                    namePrefix="oauth"
+                    saveLabel={t("plugins.connection.oauth.save")}
+                    clearLabel={
+                      server.scope === "space"
+                        ? t("plugins.connection.oauth.clearPersonal")
+                        : t("plugins.connection.oauth.clear")
+                    }
+                    clearAriaLabel={
+                      server.scope === "space"
+                        ? t("plugins.connection.oauth.clearPersonalNamed", {
+                            name: server.name,
+                          })
+                        : t("plugins.connection.oauth.clearNamed", { name: server.name })
+                    }
+                    clearHint={
+                      server.scope === "space"
+                        ? t("plugins.connection.oauth.clearPersonalHint")
+                        : t("plugins.connection.oauth.clearHint")
+                    }
+                    showClear={showPersonalClear(server)}
+                    onOAuthClientSet={props.onOAuthClientSet}
+                    onOAuthClientClear={props.onOAuthClientClear}
+                    onSaved={() => {
+                      if (!disposed) void loadOAuthInfo(server.server, true);
+                    }}
+                  />
+                </div>
+                <Show when={props.isAdmin && server.scope === "space"}>
+                  <Disclosure
+                    title={t("plugins.connection.oauth.adminTitle")}
+                    class="plugin-connections__oauth-admin"
+                    data-oauth-admin={server.server}
+                  >
+                    <p class="field__hint field__hint--warn">
+                      {t("plugins.connection.oauth.adminHint")}
+                    </p>
+                    <Show
+                      when={spaceOAuthClient(server)}
+                      fallback={<p class="field__hint">{t("plugins.connection.oauth.noClient")}</p>}
+                    >
+                      {(client) => <OAuthClientFacts client={client()} />}
+                    </Show>
+                    <Show when={spaceOAuthClient(server)?.source === "deployment"}>
+                      <p class="field__hint">{t("plugins.connection.oauth.deploymentNote")}</p>
+                    </Show>
+                    <OAuthClientEditor
+                      server={server}
+                      target="space"
+                      client={spaceOAuthClient(server)}
+                      busy={props.busy}
+                      namePrefix="oauth_admin"
+                      saveLabel={t("plugins.connection.oauth.save")}
+                      clearLabel={t("plugins.connection.oauth.clear")}
+                      clearAriaLabel={t("plugins.connection.oauth.clearNamed", {
+                        name: server.name,
+                      })}
+                      clearHint={t("plugins.connection.oauth.clearHint")}
+                      showClear={spaceOAuthClient(server)?.source === "space"}
+                      onOAuthClientSet={props.onOAuthClientSet}
+                      onOAuthClientClear={props.onOAuthClientClear}
+                      onSaved={() => {
+                        if (!disposed) void loadOAuthInfo(server.server, true);
+                      }}
+                    />
+                  </Disclosure>
+                </Show>
               </section>
             </Show>
           </>

@@ -60,13 +60,14 @@ export interface PackageDetailViewProps {
   ) => Promise<ServerOAuthInfo | null>;
   onOAuthClientSet: (
     server: string,
+    scope: "user" | "space",
     clientId: string,
     clientSecret: string | null,
     scopes: string | null,
     authMethod: OAuthAuthMethod,
     sendResource: boolean,
   ) => Promise<boolean>;
-  onOAuthClientClear: (server: string) => Promise<boolean>;
+  onOAuthClientClear: (server: string, scope: "user" | "space") => Promise<boolean>;
   onInstall?: () => void;
   installBusy?: boolean;
   installNote?: string;

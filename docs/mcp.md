@@ -143,28 +143,47 @@ default `client_secret_basic` and `client_secret_post` are both accepted by
 GitHub's token endpoint. If GitHub rejects the RFC 8707 `resource` parameter,
 turn it off with `send_resource = false`.
 
-An Admin configures the Space's client for one server:
+On a Space server, any signed-in member can configure a personal OAuth client
+override for their own sign-in, and an Admin can configure the Space's shared
+client:
 
 ```bash
 NEHA_MCP_OAUTH_SECRET=… neha mcp oauth set <server> --client-id <id> --scopes "<scope>"
+NEHA_MCP_OAUTH_SECRET=… neha mcp oauth set <server> --scope user --client-id <id> --scopes "<scope>"
+NEHA_MCP_OAUTH_SECRET=… neha mcp oauth set <server> --scope space --client-id <id> --scopes "<scope>"
 neha mcp oauth show <server>
 neha mcp oauth clear <server>
+neha mcp oauth clear <server> --scope user
+neha mcp oauth clear <server> --scope space
 ```
 
 `mcp oauth set` takes `--auth-method none|client-secret-basic|client-secret-post`
-and `--send-resource true|false`. An omitted method uses
+and `--send-resource true|false`. `--scope user` targets your personal override
+on a Space server (or a personal server's own client); `--scope space` targets
+a Space server's shared client and is Admin-only. Omitting `--scope` keeps the
+Admin default of `space`, while a member defaults to `user`. An omitted method uses
 `client_secret_basic` when a secret is supplied and `none` otherwise, and
 `send_resource` defaults to true. A confidential method requires a non-empty
 secret from `NEHA_MCP_OAUTH_SECRET`; an explicit `--auth-method none`
 configures a public client without reading `NEHA_MCP_OAUTH_SECRET` or
 prompting for a secret, and `none` refuses a supplied one. The same options are
 in the OAuth client settings for an HTTP server in the **Settings → Plugins** page, and
-`mcp oauth show` reports the chosen method and resource switch.
+`mcp oauth show` reports the chosen method and resource switch. The settings
+panel offers every member a **My OAuth app** section, while the shared Space
+client sits in the Admin-only **Admin settings (Space OAuth app)** section.
 
 `mcp oauth show` prints the client's public metadata and the exact Redirect URI
 to register at the provider. The client secret comes from
 `NEHA_MCP_OAUTH_SECRET` or a hidden prompt, never from the command line, and the
 Space never shows it again.
+
+Neha resolves the OAuth client for a sign-in in this order:
+**personal override > Space OAuth client > Deployment client > dynamic registration > Client ID Metadata Document**.
+A member's personal override applies only to that member's own sign-in; it is
+never shown to other members or the Admin. A Space shared sign-in (the Admin
+choosing the Space scope) skips every personal override and uses the Space
+OAuth client, then the Deployment client, then dynamic registration or a Client ID
+Metadata Document.
 
 A Deployment Operator configures a client once for every Space in the
 Deployment: in **Console → Administration → Plugins**, with
@@ -184,7 +203,8 @@ scopes = "https://www.googleapis.com/auth/gmail.readonly"
 The Console or CLI override applies to every Space without reopening it, and
 `neha operator oauth-client reset` clears the override back to the startup
 seed. Removing the last Console-managed client leaves no Deployment client for
-new sign-ins until a reset, and a Space's own client still wins. Matching
+new sign-ins until a reset, and a Space's own client or a member's personal
+override still wins. Matching
 compares canonical server URLs: the host is lowercased, a default port is
 dropped, and trailing slashes are ignored.
 
@@ -206,9 +226,10 @@ authentication method to `none` clears it. Editing a startup seed client in the
 Console or CLI first copies the seed clients into the override, so one edit
 does not drop the rest.
 
-Neha uses a Space's client first, then the Operator's client for the same
-server URL, then dynamic registration, and only when the server publishes no
-registration endpoint does it use a Client ID Metadata Document (below). A
+Neha uses a member's personal override first, then a Space's client, then the
+Operator's client for the same server URL, then dynamic registration, and only
+when the server publishes no registration endpoint does it use a Client ID
+Metadata Document (below). A
 public client needs no
 `client_secret_env`; a confidential one presents its secret with
 `client_secret_basic` unless `auth_method = "client_secret_post"` says
@@ -217,8 +238,11 @@ it off with `send_resource = false` on its entry. A Space view offers the
 same method and resource choices; changing either drops the stored credential
 the same way changing the client does.
 
-Changing or clearing the client drops every stored OAuth credential for the
-server, so each person signs in again.
+Changing or clearing a personal override drops only that member's own OAuth
+credential, so only that member signs in again; the Space and Deployment
+clients stay as they were. Changing or clearing a Space OAuth client drops only the
+credentials issued to that Space OAuth client, so members signed in with their own
+personal override keep their sessions.
 
 Some providers accept dynamic registration only for loopback redirect URIs.
 A Local Space serves the browser callback on a loopback address, so its sign-in

@@ -132,6 +132,7 @@ describe("PluginConnection OAuth client form", () => {
     await waitFor(() => expect(onOAuthClientSet).toHaveBeenCalled());
     expect(onOAuthClientSet.mock.calls[0]).toEqual([
       "s1",
+      "user",
       "public-client",
       null,
       null,
@@ -157,7 +158,7 @@ describe("PluginConnection OAuth client form", () => {
             has_secret: false,
             auth_method: "none",
             send_resource: true,
-            source: "space",
+            source: "user",
           },
         },
       ],
@@ -165,9 +166,10 @@ describe("PluginConnection OAuth client form", () => {
     await openOAuth(view);
     // The saved form uses a Checkbox, not an instant-apply Switch.
     expect(view.queryByRole("switch")).toBeNull();
-    const indicator = view.getByRole("checkbox", {
-      name: "Send resource indicator",
-    }) as HTMLInputElement;
+    const indicator = element<HTMLInputElement>(
+      view,
+      '[data-form="oauth-client-s1"] input[type="checkbox"]',
+    );
     expect(indicator.checked).toBe(true);
 
     flush(() => fireEvent.click(indicator));
@@ -177,6 +179,7 @@ describe("PluginConnection OAuth client form", () => {
     await waitFor(() => expect(onOAuthClientSet).toHaveBeenCalled());
     expect(onOAuthClientSet.mock.calls[0]).toEqual([
       "s1",
+      "user",
       "existing-client",
       null,
       null,
@@ -195,7 +198,7 @@ describe("PluginConnection OAuth client form", () => {
             has_secret: true,
             auth_method: "client_secret_basic",
             send_resource: true,
-            source: "space",
+            source: "user",
           },
         },
       ],
@@ -210,6 +213,108 @@ describe("PluginConnection OAuth client form", () => {
       "A confidential client needs its secret on every save. Enter one here, or choose No secret.",
     );
     expect(onOAuthClientSet).not.toHaveBeenCalled();
+  });
+
+  it("lets a Member save and remove their own OAuth app on a Space server", async () => {
+    const onOAuthClientClear = vi.fn(async () => true);
+    const { view, onOAuthClientSet } = renderConnection({
+      isAdmin: false,
+      members: 3,
+      onOAuthClientClear,
+    });
+    await openOAuth(view);
+    expect(view.container.querySelector('[data-oauth-admin="s1"]')).toBeNull();
+    const personal = element<HTMLElement>(view, '[data-oauth-personal="s1"]');
+    expect(personal.textContent).toContain("My OAuth app");
+    typeInto(view, "oauth_client_id_s1", "member-client");
+    flush(() => fireEvent.click(button(view, "No secret")));
+    flush(() => fireEvent.submit(element<HTMLFormElement>(view, '[data-form="oauth-client-s1"]')));
+    await waitFor(() => expect(onOAuthClientSet).toHaveBeenCalled());
+    expect(onOAuthClientSet.mock.calls[0]).toEqual([
+      "s1",
+      "user",
+      "member-client",
+      null,
+      null,
+      "none",
+      true,
+    ]);
+    cleanup();
+
+    const configured = renderConnection({
+      isAdmin: false,
+      members: 3,
+      onOAuthClientClear,
+      servers: [
+        {
+          ...server,
+          oauth_client: {
+            client_id: "member-client",
+            has_secret: false,
+            auth_method: "none",
+            send_resource: true,
+            source: "user",
+          },
+          space_oauth_client: {
+            client_id: "space-client",
+            has_secret: true,
+            auth_method: "client_secret_basic",
+            send_resource: true,
+            source: "space",
+          },
+        },
+      ],
+    });
+    const panel = await openOAuth(configured.view);
+    expect(panel.textContent).toContain("member-client");
+    expect(panel.textContent).toContain("You");
+    flush(() => fireEvent.click(button(configured.view, "Remove my app")));
+    await waitFor(() => expect(button(configured.view, "Remove my app").disabled).toBe(false));
+    flush(() => fireEvent.click(button(configured.view, "Remove my app")));
+    await waitFor(() => expect(onOAuthClientClear).toHaveBeenCalledWith("s1", "user"));
+  });
+
+  it("keeps the Space OAuth app in the Admin folding section", async () => {
+    const onOAuthClientClear = vi.fn(async () => true);
+    const spaceClient = {
+      client_id: "space-client",
+      has_secret: true,
+      auth_method: "client_secret_basic" as const,
+      send_resource: true,
+      source: "space" as const,
+    };
+    const { view, onOAuthClientSet } = renderConnection({
+      isAdmin: true,
+      members: 3,
+      onOAuthClientClear,
+      servers: [{ ...server, oauth_client: spaceClient, space_oauth_client: spaceClient }],
+    });
+    const panel = await openOAuth(view);
+    expect(panel.textContent).toContain("Your sign-in currently uses This Space");
+    const admin = element<HTMLElement>(view, '[data-oauth-admin="s1"]');
+    expect(admin.textContent).toContain("Admin settings (Space OAuth app)");
+    expect(admin.textContent).toContain("space-client");
+    typeInto(view, "oauth_admin_client_id_s1", "new-space-client");
+    const form = element<HTMLFormElement>(view, '[data-form="oauth_admin-client-s1"]');
+    const none = Array.from(form.querySelectorAll("button")).find(
+      (candidate) => candidate.textContent?.trim() === "No secret",
+    );
+    flush(() => fireEvent.click(none as HTMLButtonElement));
+    flush(() => fireEvent.submit(form));
+    await waitFor(() => expect(onOAuthClientSet).toHaveBeenCalled());
+    expect(onOAuthClientSet.mock.calls[0]).toEqual([
+      "s1",
+      "space",
+      "new-space-client",
+      null,
+      null,
+      "none",
+      true,
+    ]);
+    flush(() => fireEvent.click(button(view, "Clear client")));
+    await waitFor(() => expect(button(view, "Clear client").disabled).toBe(false));
+    flush(() => fireEvent.click(button(view, "Clear client")));
+    await waitFor(() => expect(onOAuthClientClear).toHaveBeenCalledWith("s1", "space"));
   });
 });
 
@@ -296,8 +401,10 @@ describe("PluginConnection credential scope", () => {
     );
     expect(memberView.view.queryByRole("button", { name: t("integrations.signIn") })).toBeNull();
     expect(memberView.view.getByLabelText(t("integrations.token"))).toBeTruthy();
-    expect(memberView.view.container.textContent).toContain("ask a Space Admin to configure OAuth");
-    expect(memberView.view.container.querySelector('[data-oauth-toggle="s1"]')).toBeNull();
+    expect(memberView.view.container.textContent).toContain(
+      "open OAuth client settings to configure",
+    );
+    expect(memberView.view.container.querySelector('[data-oauth-toggle="s1"]')).toBeTruthy();
     cleanup();
 
     const { view, onOAuthInfo } = renderConnection({
