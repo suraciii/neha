@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import { resolvedTheme } from "@/shared/lib/interaction";
 import CodeBlock from "./CodeBlock";
+import type { MarkdownDiagram } from "./MermaidBlock";
 import VisualFrame from "./VisualFrame";
 import type { ChartTooltipState } from "./vegaRenderer";
 import { sanitizeVegaLiteSource } from "./vegaSanitize";
@@ -9,6 +10,7 @@ import { sanitizeVegaLiteSource } from "./vegaSanitize";
 export interface VegaChartBlockProps {
   code: string;
   lang?: string | null;
+  onExpandDiagram?: (diagram: MarkdownDiagram) => void;
 }
 
 type VegaRendererModule = typeof import("./vegaRenderer");
@@ -35,6 +37,32 @@ interface VegaStageProps {
   spec: Record<string, unknown>;
   mod: VegaRendererModule;
   onError: () => void;
+  onRenderState?: (ready: boolean) => void;
+}
+
+function isCoarsePointer(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches
+  );
+}
+
+function showTapTooltip(target: Element, clientX: number, clientY: number): boolean {
+  const item = (target as Element & { __data__?: { tooltip?: unknown } }).__data__;
+  if (!item || item.tooltip == null) return false;
+  if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return false;
+  const event =
+    typeof PointerEvent === "function"
+      ? new PointerEvent("pointermove", {
+          bubbles: true,
+          clientX,
+          clientY,
+          pointerType: "touch",
+        })
+      : new MouseEvent("pointermove", { bubbles: true, clientX, clientY });
+  target.dispatchEvent(event);
+  return true;
 }
 
 function VegaStage(props: VegaStageProps) {
@@ -52,8 +80,28 @@ function VegaStage(props: VegaStageProps) {
     ({ spec, mod, container, theme }) => {
       if (!container) return;
       let canceled = false;
-      const clearTooltip = () => setTooltip(null);
+      let activeTap: Element | null = null;
+      const clearTooltip = () => {
+        activeTap = null;
+        setTooltip(null);
+      };
       container.addEventListener("mouseleave", clearTooltip);
+      const onChartClick = (event: MouseEvent) => {
+        if (!isCoarsePointer()) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target || !container.contains(target) || activeTap === target) {
+          clearTooltip();
+          return;
+        }
+        if (!showTapTooltip(target, event.clientX, event.clientY)) {
+          clearTooltip();
+          return;
+        }
+        activeTap = target;
+      };
+      container.addEventListener("click", onChartClick);
 
       let handle: ReturnType<VegaRendererModule["createVegaLiteChart"]> | null = null;
       try {
@@ -62,19 +110,26 @@ function VegaStage(props: VegaStageProps) {
         });
       } catch {
         container.removeEventListener("mouseleave", clearTooltip);
+        container.removeEventListener("click", onChartClick);
         props.onError();
         return;
       }
 
-      void handle.ready.catch(() => {
-        if (!canceled) props.onError();
-      });
+      void handle.ready
+        .then(() => {
+          if (!canceled) props.onRenderState?.(true);
+        })
+        .catch(() => {
+          if (!canceled) props.onError();
+        });
 
       return () => {
         canceled = true;
         container.removeEventListener("mouseleave", clearTooltip);
+        container.removeEventListener("click", onChartClick);
         handle?.finalize();
         setTooltip(null);
+        props.onRenderState?.(false);
       };
     },
   );
@@ -166,6 +221,8 @@ export default function VegaChartBlock(props: VegaChartBlockProps) {
   const sanitized = createMemo(() => sanitizeVegaLiteSource(props.code));
   const [renderer, setRenderer] = createSignal<VegaRendererModule | null>(vegaModule);
   const [failed, setFailed] = createSignal(false);
+  const [chartReady, setChartReady] = createSignal(false);
+  let frameEl: HTMLDivElement | null = null;
 
   createEffect(
     () => ({ entry: sanitized(), loaded: renderer() !== null }),
@@ -197,17 +254,64 @@ export default function VegaChartBlock(props: VegaChartBlockProps) {
     return { entry, mod };
   });
 
+  const title = () => ready()?.entry.title || t("chat.markdown.chart");
+
+  const serializeDiagram = (): MarkdownDiagram | null => {
+    if (!chartReady()) return null;
+    const svg = frameEl?.querySelector<SVGSVGElement>(".md-visual__chart svg");
+    if (!svg) return null;
+    try {
+      const outer = svg.outerHTML;
+      if (!outer) return null;
+      const width = readSvgDimension(svg, "width");
+      const height = readSvgDimension(svg, "height");
+      if (!(width > 0) || !(height > 0)) return null;
+      return {
+        src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(outer)}`,
+        width,
+        height,
+        title: title(),
+      };
+    } catch {
+      return null;
+    }
+  };
+
   return (
     <Show when={ready()} fallback={<CodeBlock code={props.code} lang={props.lang} />}>
       {(state) => (
         <VisualFrame
           kind="vega-lite"
-          title={state().entry.title || t("chat.markdown.chart")}
+          title={title()}
           code={props.code}
+          ref={(el) => {
+            frameEl = el;
+          }}
+          onExpand={
+            props.onExpandDiagram
+              ? () => {
+                  const diagram = serializeDiagram();
+                  if (diagram) props.onExpandDiagram?.(diagram);
+                }
+              : undefined
+          }
         >
-          <VegaStage spec={state().entry.spec} mod={state().mod} onError={() => setFailed(true)} />
+          <VegaStage
+            spec={state().entry.spec}
+            mod={state().mod}
+            onError={() => setFailed(true)}
+            onRenderState={(next) => setChartReady(next)}
+          />
         </VisualFrame>
       )}
     </Show>
   );
+}
+
+function readSvgDimension(svg: SVGSVGElement, attr: "width" | "height"): number {
+  const raw = svg.getAttribute(attr);
+  const parsed = raw === null ? Number.NaN : Number.parseFloat(raw);
+  if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  const rect = svg.getBoundingClientRect();
+  return attr === "width" ? rect.width : rect.height;
 }

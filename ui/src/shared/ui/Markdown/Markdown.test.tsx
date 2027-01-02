@@ -495,6 +495,60 @@ echo hi
     });
   });
 
+  it("offers vega-lite expansion with a fresh SVG data URI and hides it without a viewer", async () => {
+    const spec = JSON.stringify({
+      title: "Monthly Revenue",
+      data: {
+        values: [
+          { month: "Jan", revenue: 120 },
+          { month: "Feb", revenue: 185 },
+        ],
+      },
+      mark: "bar",
+      encoding: {
+        x: { field: "month", type: "nominal" },
+        y: { field: "revenue", type: "quantitative" },
+      },
+    });
+    const text = `\`\`\`vega-lite\n${spec}\n\`\`\``;
+
+    const withoutViewer = view(text);
+    await waitFor(() =>
+      expect(withoutViewer.container.querySelector("svg[width][height]")).toBeTruthy(),
+    );
+    expect(withoutViewer.queryByRole("button", { name: "View diagram larger" })).toBeNull();
+
+    const onExpand = vi.fn();
+    const screen = render(() => <Markdown text={text} onExpandDiagram={onExpand} />);
+    await waitFor(() => expect(screen.container.querySelector("svg[width][height]")).toBeTruthy());
+    await waitFor(() => {
+      const buttons = screen.getAllByRole("button", { name: "View diagram larger" });
+      expect(buttons).toHaveLength(2);
+      const expand = buttons[0];
+      if (!expand) throw new Error("missing expand button");
+      flush(() => fireEvent.click(expand));
+      expect(onExpand).toHaveBeenCalledTimes(1);
+    });
+    const diagram = onExpand.mock.calls[0]?.[0];
+    expect(diagram).toMatchObject({ title: "Monthly Revenue" });
+    expect(diagram.src.startsWith("data:image/svg+xml;charset=utf-8,")).toBe(true);
+    expect(diagram.src).toContain(encodeURIComponent("<svg"));
+    expect(diagram.width).toBeGreaterThan(0);
+    expect(diagram.height).toBeGreaterThan(0);
+
+    // Theme changes re-serialize the latest SVG rather than a cached string.
+    setTheme("dark");
+    await waitFor(() => {
+      const svg = screen.container.querySelector("svg[width][height]");
+      expect(svg?.innerHTML).toContain("#f5f5f5");
+      const expand = screen.getAllByRole("button", { name: "View diagram larger" })[1];
+      if (!expand) throw new Error("missing expand button");
+      flush(() => fireEvent.click(expand));
+      expect(onExpand).toHaveBeenCalledTimes(2);
+    });
+    expect(onExpand.mock.calls[1]?.[0].src).toContain("%23f5f5f5");
+  });
+
   it("falls back to a code block when a vega-lite fence is malformed, requests an external URL, or attempts DOM binding", () => {
     const blocked = view(
       '```vega-lite\n{"data":{"url":"https://evil.example/data.json"},"mark":"bar"}\n```',
