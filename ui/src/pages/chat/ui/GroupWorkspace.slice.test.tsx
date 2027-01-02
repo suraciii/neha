@@ -249,7 +249,6 @@ async function mountGroupWorkspace(options: WorkspaceSliceOptions = {}) {
         onCreateBoard: () => {},
         onOpenBoardTask: () => {},
         onOpenRun: () => {},
-        onOpenPlan: () => {},
         onOpenPlugins: () => {},
         onOpenModelsSettings: () => {},
         onOpenPersonalModelsSettings: () => {},

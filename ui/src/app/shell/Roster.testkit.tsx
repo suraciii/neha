@@ -19,7 +19,6 @@ import type {
   Group,
   Model,
   NotificationScope,
-  PlanProgress,
   Preview,
   Provider,
   RelevantPreview,
@@ -27,6 +26,7 @@ import type {
   TaskRequestAttentionItem,
   User,
 } from "@/shared/api";
+import type { WorkProgressCount } from "@/shared/lib/chat";
 import type { AttentionGroups } from "@/shared/lib/domain";
 import type { ConsoleLinks } from "./consoleLinks";
 import Roster from "./Roster";
@@ -65,9 +65,9 @@ export interface FlatRosterProps {
   homeBanner?: JSX.Element;
   // How many entries of each working Chat's plan are done, when the page knows
   // the plan.
-  progress: Record<string, PlanProgress>;
+  progress: Record<string, WorkProgressCount>;
   groupStatuses?: Record<string, ChatStatus>;
-  groupProgress?: Record<string, PlanProgress>;
+  groupProgress?: Record<string, WorkProgressCount>;
   // The Chats, Groups, and Boards with direct (L2) unread activity or a
   // manual-unread mark.
   unread: Record<string, boolean>;

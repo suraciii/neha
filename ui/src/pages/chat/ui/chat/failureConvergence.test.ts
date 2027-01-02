@@ -45,7 +45,6 @@ function failedActivity(
     bot,
     step: 1,
     actions: [],
-    plan: [],
     files: [],
     error,
     errorCode,

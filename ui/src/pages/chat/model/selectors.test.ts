@@ -9,11 +9,13 @@ import type {
   Chat,
   Group,
   Message,
-  PlanEntry,
   QuestionView,
+  RecordEvent,
   RunActivity,
   VaultRequest,
+  WorkPlanSummary,
 } from "@/shared/api";
+import { createWorkPlanStore, type WorkProgressCount } from "@/shared/lib/chat";
 import { botUsageOf } from "@/test/builders";
 import { createRunRegistry } from "./runRegistry";
 import {
@@ -79,7 +81,31 @@ function bot(id: string, name: string): Bot {
 }
 
 function activity(run: string): RunActivity {
-  return { run, step: 1, actions: [], plan: [], files: [], error: null, usage: null };
+  return { run, step: 1, actions: [], files: [], error: null, usage: null };
+}
+
+function workSummary(done: number, total: number, updated_at = at): WorkPlanSummary {
+  return {
+    done,
+    total,
+    doing_count: total > done ? 1 : 0,
+    updated_at,
+  };
+}
+
+function progressCount(done: number, total: number): WorkProgressCount {
+  return { done, total };
+}
+
+function workPlanEvent(data: Record<string, unknown>): RecordEvent {
+  return {
+    seq: "10",
+    kind: "neha.work_plan.updated",
+    version: 1,
+    at,
+    author: { kind: "bot", id: "b1" },
+    data,
+  } as unknown as RecordEvent;
 }
 
 function message(id: string, author: Author, run: string | null, runs: string[] = []): Message {
@@ -183,7 +209,7 @@ function setup(
   const setFollowed = (next: FollowedRun | null) => {
     followed = next;
   };
-  const [plans, setPlans] = createSignal<Record<string, PlanEntry[]>>({});
+  const workPlans = createWorkPlanStore();
   const [liveActivity, setActivity] = createSignal<RunActivity | null>(null);
   const [groupActivities, setGroupActivities] = createSignal<Record<string, RunActivity>>({});
   const runChats = new Map<string, string>();
@@ -198,7 +224,7 @@ function setup(
     followed: () => followed,
     groupActivities,
     isSubagentRun: () => false,
-    plans,
+    workPlans,
     runChatOf: (run) => runChats.get(run),
     runBotOf: (run) => runBots[run] ?? null,
     workingPredecessor: () => null,
@@ -210,8 +236,8 @@ function setup(
     setChatState,
     setFollowed,
     setGroupActivities,
-    setPlans,
     runChats,
+    workPlans,
   };
 }
 
@@ -223,17 +249,25 @@ function attentionId(entry: AttentionEntry): string {
 }
 
 describe("chat selectors", () => {
-  it("projects live Run state before snapshots and keeps plan counts in step", () => {
+  it("projects live Run state before snapshots and keeps work progress counts in step", () => {
     inRoot(
       () => {
         const listed = chat("h1", {
           status: "failed",
           active_run: "r2",
-          plan: { done: 1, total: 3 },
+          work_plan_summary: workSummary(1, 3),
         });
         const listedGroup = group("g1", {
           status: "waiting",
-          active_runs: [{ run: "gr1", bot: "bg1", status: "running", plan: { done: 2, total: 5 } }],
+          active_runs: [
+            {
+              run: "gr1",
+              bot: "bg1",
+              thread_id: "t1",
+              status: "running",
+              work_plan_summary: workSummary(2, 5),
+            },
+          ],
         });
         return setup({
           chats: [listed, chat("h2", { status: "failed" })],
@@ -246,28 +280,67 @@ describe("chat selectors", () => {
           },
         });
       },
-      ({ selectors, setChatState, setPlans }) => {
+      ({ selectors, workPlans }) => {
         expect(selectors.chatStates()).toEqual({ h1: "waiting", h2: "idle" });
         expect(selectors.groupStates()).toEqual({ g1: "working" });
-        expect(selectors.groupProgress()).toEqual({ g1: { done: 2, total: 5 } });
-        expect(selectors.chatProgress()).toEqual({ h1: { done: 1, total: 3 } });
+        // With no store surface yet, the list's work_plan_summary is the
+        // fallback for the Chat and its running Group Run.
+        expect(selectors.groupProgress()).toEqual({ g1: progressCount(2, 5) });
+        expect(selectors.chatProgress()).toEqual({ h1: progressCount(1, 3) });
 
-        setPlans({
-          r2: [
+        // A seeded summary and a full plan both take precedence over the
+        // list's fallback, and the full plan's entries define the count.
+        workPlans.seedSummary("h1", null, workSummary(2, 3, "2026-01-01T00:00:01.000Z"));
+        flush();
+        expect(selectors.chatProgress()).toEqual({ h1: progressCount(2, 3) });
+
+        workPlans.seedPlan("h1", null, {
+          entries: [
             { title: "one", state: "done" },
             { title: "two", state: "pending" },
           ],
+          updated_at: "2026-01-01T00:00:02.000Z",
         });
         flush();
-        expect(selectors.chatProgress()).toEqual({ h1: { done: 1, total: 2 } });
+        expect(selectors.chatProgress()).toEqual({ h1: progressCount(1, 2) });
 
-        // A recorded empty plan clears the cold answer's count.
-        setPlans({ r2: [] });
+        // A live event replaces the Group Thread surface's summary and wins
+        // over the Run's cold summary.
+        workPlans.applyEvent(
+          workPlanEvent({
+            chat: "g1",
+            thread: "t1",
+            entries: [
+              { title: "one", state: "done" },
+              { title: "two", state: "doing" },
+            ],
+          }),
+        );
+        flush();
+        expect(selectors.groupProgress()).toEqual({ g1: progressCount(1, 2) });
+
+        // Clearing a surface hides progress instead of falling back to the
+        // list's summary.
+        workPlans.clear("h1", null);
+        workPlans.clear("g1", "t1");
         flush();
         expect(selectors.chatProgress()).toEqual({});
+        expect(selectors.groupProgress()).toEqual({});
+      },
+    );
+  });
 
+  it("falls back to a Chat's summary only for the Run the Chat follows", () => {
+    inRoot(
+      () =>
+        setup({
+          chats: [chat("h1", { active_run: "r2", work_plan_summary: workSummary(1, 3) })],
+          runs: { h1: { active: { r2: "running" }, last: null } },
+        }),
+      ({ selectors, setChatState }) => {
+        expect(selectors.chatProgress()).toEqual({ h1: progressCount(1, 3) });
         setChatState((draft) => {
-          draft.runs.h1 = { active: { r1: "running" }, last: "failed" };
+          draft.runs.h1 = { active: { r1: "running" }, last: null };
         });
         flush();
         expect(selectors.chatProgress()).toEqual({});
@@ -900,7 +973,6 @@ describe("stopping a Conversation's main work", () => {
       bot,
       step: 0,
       actions: [],
-      plan: [],
       files: [],
       error: null,
       usage: null,
@@ -982,7 +1054,7 @@ describe("stopping a Conversation's main work", () => {
           is_admin: false,
           role: "member",
         });
-        const [plans] = createSignal<Record<string, PlanEntry[]>>({});
+        const workPlans = createWorkPlanStore();
         const [liveActivity] = createSignal<RunActivity | null>(null);
         const [groupActivities] = createSignal<Record<string, RunActivity>>({
           "r-1": {
@@ -990,7 +1062,6 @@ describe("stopping a Conversation's main work", () => {
             bot: "b1",
             step: 1,
             actions: [],
-            plan: [],
             files: [],
             error: null,
             usage: null,
@@ -1006,7 +1077,7 @@ describe("stopping a Conversation's main work", () => {
           followed: () => null,
           groupActivities,
           isSubagentRun: () => false,
-          plans,
+          workPlans,
           runChatOf: (run) => registry.chatOf(run),
           runBotOf: () => "b1",
           runThreadOf: (run) => registry.threadOf(run),

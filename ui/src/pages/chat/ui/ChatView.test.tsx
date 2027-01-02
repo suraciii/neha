@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -14,6 +14,7 @@ import type {
   Model,
   Provider,
   QuestionView,
+  RecordEvent,
   RunActivity,
   ThinkingLevel,
   ThreadSummary,
@@ -21,6 +22,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { createWorkPlanStore } from "@/shared/lib/chat";
 import { dateTimeLabel, timeOfDay } from "@/shared/lib/format";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import type { VoiceSessionCallbacks } from "@/shared/voice";
@@ -359,7 +361,6 @@ describe("ChatView", () => {
           computer: "p2",
         } as RunActivity["actions"][number],
       ],
-      plan: [],
       files: [],
       error: null,
       usage: null,
@@ -1515,8 +1516,17 @@ describe("ChatView", () => {
       run: "r1",
       bot: "b1",
       step: 7,
-      actions: [],
-      plan: [{ title: "Search the inbox", state: "doing" }],
+      actions: [
+        {
+          step: 1,
+          action: "act1",
+          tool: "shell",
+          status: "succeeded",
+          error: null,
+          image: null,
+          computer: null,
+        } as RunActivity["actions"][number],
+      ],
       files: [],
       error: null,
       usage: null,
@@ -1565,7 +1575,6 @@ describe("ChatView", () => {
       bot: "b1",
       step: 2,
       actions: [],
-      plan: [],
       files: [],
       error: null,
       usage: null,
@@ -1965,41 +1974,12 @@ describe("ChatView", () => {
     expect(opened).toBe(2);
   });
 
-  it("keeps one current plan entry above the composer, outside scrolling history", () => {
-    const activity: RunActivity = {
-      run: "r1",
-      bot: "b1",
-      step: 7,
-      actions: [],
-      plan: [{ title: "整理马克思政治经济学知识", state: "doing" }],
-      files: [],
-      error: null,
-      usage: null,
-    };
-    const working = view({ busy: true, status: "working", activity });
-    const focus = working.getByText("整理马克思政治经济学知识");
-    expect(focus.closest(".chat__stream")).toBeNull();
-    expect(focus.closest(".chat__live")).toBeTruthy();
-    const disclosure = element<HTMLButtonElement>(working.container, ".activity__head");
-    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
-    expect(disclosure.getAttribute("aria-controls")).toBeTruthy();
-    // The single Chat's jobline names the work with a moving state mark, not
-    // a second Bot picture beside the header's identity.
-    expect(disclosure.querySelector(".activity__job-spin")).toBeTruthy();
-    flush(() => fireEvent.click(disclosure));
-    const panel = working.container.querySelector(".chat__live .activity__panel");
-    expect(panel).toBeTruthy();
-    expect(panel?.textContent).toContain("整理马克思政治经济学知识");
-    expect(working.queryByRole("dialog", { name: "Work details" })).toBeNull();
-  });
-
   it("gates the failed-Run Continue shortcut on writability and model readiness", () => {
     const failedActivity: RunActivity = {
       run: "r-fail",
       bot: "b1",
       step: 2,
       actions: [],
-      plan: [],
       files: [],
       error: "I could not answer: the Provider cut the reply at its output limit",
       errorCode: "truncated",
@@ -2807,7 +2787,6 @@ describe("ChatView", () => {
             image: null,
           },
         ],
-        plan: [],
         files: [],
         error: null,
         usage: null,
@@ -3223,5 +3202,165 @@ describe("ChatView queued Run controls", () => {
     const row = element<HTMLElement>(screen.container, '[data-jobline="work"]');
     expect(row.getAttribute("data-work-tone")).toBe("running");
     expect(row.textContent).toContain("Working…");
+  });
+});
+
+describe("ChatView work progress", () => {
+  const entries = [
+    { title: "Read request", state: "done" as const },
+    { title: "Research", state: "done" as const },
+    { title: "Write report", state: "doing" as const },
+    { title: "Send report", state: "pending" as const },
+  ];
+
+  it("shows the dock bar from the shared store and opens the non-modal panel", async () => {
+    const store = createWorkPlanStore();
+    store.seedPlan("h1", null, { entries, updated_at: "2026-01-01T10:00:00.000Z" });
+    flush();
+    const screen = view({
+      chat: { id: "h1", bot: "b1" } as Chat,
+      workPlans: store,
+      status: "working",
+      busy: true,
+      canStop: true,
+      activity: {
+        run: "r1",
+        bot: "b1",
+        step: 1,
+        actions: [],
+        files: [],
+        error: null,
+        usage: null,
+        acting: "u1",
+      } as RunActivity,
+    });
+    const dock = await waitFor(() =>
+      element<HTMLButtonElement>(screen.container, "[data-work-progress-dock]"),
+    );
+    expect(dock.textContent).toContain("2/4");
+    expect(dock.textContent).toContain("Working on: Write report");
+    expect(dock.textContent).toContain("2 steps left");
+    expect(dock.getAttribute("aria-expanded")).toBe("false");
+
+    flush(() => fireEvent.click(dock));
+    const panel = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-work-progress-panel]");
+      if (!found) throw new Error("no progress panel");
+      return found;
+    });
+    expect(panel.getAttribute("role")).toBe("dialog");
+    expect(panel.getAttribute("aria-modal")).toBeNull();
+    expect(panel.textContent).toContain("Work progress");
+    expect(panel.textContent).toContain("Write report");
+    expect(panel.querySelectorAll("[data-work-progress-step]")).toHaveLength(4);
+    expect(panel.textContent).toContain("View run details");
+
+    closeShortcutLayer();
+    flush();
+    await waitFor(() => expect(document.querySelector("[data-work-progress-panel]")).toBeNull());
+    screen.unmount();
+  });
+
+  it("renders persisted progress updates in event order in the stream", async () => {
+    const store = createWorkPlanStore();
+    store.applyEvent({
+      seq: "2",
+      kind: "neha.work_plan.updated",
+      at: "2026-01-01T10:00:00.000Z",
+      author: { kind: "bot", id: "b1" },
+      data: { chat: "h1", entries: entries.slice(0, 2) },
+    } as unknown as RecordEvent);
+    store.applyEvent({
+      seq: "3",
+      kind: "neha.work_plan.updated",
+      at: "2026-01-01T10:05:00.000Z",
+      author: { kind: "bot", id: "b1" },
+      data: { chat: "h1", entries },
+    } as unknown as RecordEvent);
+    flush();
+    expect(store.updatesOf("h1", null)).toHaveLength(2);
+    const screen = view({
+      workPlans: store,
+      chat: { id: "h1", bot: "b1" } as Chat,
+      status: "working",
+      messages: [
+        {
+          ...message("Please write the report", "user", "2026-01-01T09:59:00.000Z", "m1"),
+          seq: "1",
+        },
+        { ...message("Report ready", "bot", "2026-01-01T10:10:00.000Z", "m4"), seq: "4" },
+      ],
+    });
+    const updates = await waitFor(() => {
+      const found = [
+        ...screen.container.querySelectorAll<HTMLElement>("[data-work-progress-update]"),
+      ];
+      if (found.length !== 2) throw new Error(`expected 2 updates, got ${found.length}`);
+      return found;
+    });
+    expect(updates[0]?.textContent).toContain("Progress update");
+    expect(updates[1]?.textContent).toContain("Progress update");
+    // Updates sit between the request at seq 1 and the reply at seq 4.
+    const rows = [...screen.container.querySelectorAll("[data-message]")];
+    expect(rows).toHaveLength(2);
+    const follows = (after: Node, before: Node) =>
+      (after.compareDocumentPosition(before) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    expect(follows(rows[0]!, updates[0]!)).toBe(true);
+    expect(follows(updates[1]!, rows[1]!)).toBe(true);
+
+    flush(() =>
+      fireEvent.click(
+        updates[0]!.querySelector<HTMLButtonElement>("[data-work-progress-update-toggle]")!,
+      ),
+    );
+    expect(updates[0]?.textContent).toContain("2 changes");
+    flush(() =>
+      fireEvent.click(
+        updates[0]!.querySelector<HTMLButtonElement>("[data-work-progress-update-jump]")!,
+      ),
+    );
+    await waitFor(() => expect(document.querySelector("[data-work-progress-panel]")).toBeTruthy());
+    closeShortcutLayer();
+    flush();
+    await waitFor(() => expect(document.querySelector("[data-work-progress-panel]")).toBeNull());
+    screen.unmount();
+  });
+
+  it("clears a pinned idle plan through work_plan_clear and hides the dock", async () => {
+    const store = createWorkPlanStore();
+    store.seedPlan("h1", null, { entries, updated_at: "2026-01-01T10:00:00.000Z" });
+    flush();
+    const command = vi.fn(async (name: string) => {
+      if (name === "work_plan_clear") return {};
+      return {};
+    });
+    const screen = view({
+      chat: { id: "h1", bot: "b1" } as Chat,
+      workPlans: store,
+      status: "idle",
+      commands: { command } as unknown as Commands,
+    });
+    const dock = await waitFor(() =>
+      element<HTMLButtonElement>(screen.container, "[data-work-progress-dock]"),
+    );
+    flush(() => fireEvent.click(dock));
+    const clear = await waitFor(() => {
+      const panel = document.querySelector<HTMLElement>("[data-work-progress-panel]");
+      if (!panel) throw new Error("no progress panel");
+      return within(panel).getByRole<HTMLButtonElement>("button", { name: "Clear progress" });
+    });
+    flush(() => fireEvent.click(clear));
+    const confirm = await waitFor(() => {
+      const footer = document.querySelector<HTMLElement>("[data-work-progress-confirm]");
+      if (!footer) throw new Error("no clear confirmation");
+      return within(footer).getByRole<HTMLButtonElement>("button", { name: "Clear" });
+    });
+    flush(() => fireEvent.click(confirm));
+    await waitFor(() => expect(command).toHaveBeenCalledWith("work_plan_clear", { chat: "h1" }));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-work-progress-dock]")).toBeNull(),
+    );
+    expect(store.summaryOf("h1", null)).toBeNull();
+    screen.unmount();
   });
 });

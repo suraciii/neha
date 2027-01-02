@@ -240,7 +240,6 @@ async function mountGroupPage(options: GroupSliceOptions = {}) {
         onCreateBoard: () => {},
         onOpenBoardTask: () => {},
         onOpenRun: () => {},
-        onOpenPlan: () => {},
         onOpenPlugins: () => {},
         onOpenModelsSettings: () => {},
         onOpenPersonalModelsSettings: () => {},

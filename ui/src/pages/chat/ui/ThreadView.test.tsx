@@ -23,6 +23,7 @@ import type {
 } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
+import { createWorkPlanStore } from "@/shared/lib/chat";
 import type { BackgroundProcessItem } from "@/shared/lib/computers";
 import { setSpaceExternalOrigin } from "@/shared/lib/domain";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
@@ -206,6 +207,7 @@ function threadView(
     onRefreshThreads?: () => Promise<ThreadSummary[] | null>;
     onThreads?: (args?: Record<string, unknown>) => Promise<ThreadSummary[]>;
     threadCache?: ThreadCache;
+    workPlans?: ChatFlatProps["workPlans"];
     bots?: Bot[];
     users?: User[];
     onEditTask?: (task: TaskView, options?: { thenSetReady?: boolean }) => void;
@@ -323,6 +325,7 @@ function threadView(
   const decideQuestion = vi.fn(options.decideQuestion ?? (() => undefined));
   const base = {
     conversationId: "g1:t1",
+    workPlans: options.workPlans,
     conversationLoaded: true,
     account: viewer,
     users: options.users ?? [],
@@ -677,7 +680,6 @@ describe("ThreadView stopped Thread row", () => {
     bot: "b1",
     step: 3,
     actions: [],
-    plan: [],
     files: [],
     error: null,
     usage: null,
@@ -2041,7 +2043,6 @@ describe("ThreadView active Run attribution via GroupRunSummary.thread_id", () =
               summary: "Inspecting Thread 1 logs",
             } as RunActivity["actions"][number],
           ],
-          plan: [],
           files: [],
           error: null,
           usage: null,
@@ -2063,7 +2064,6 @@ describe("ThreadView active Run attribution via GroupRunSummary.thread_id", () =
               summary: "Inspecting Thread 2 logs",
             } as RunActivity["actions"][number],
           ],
-          plan: [],
           files: [],
           error: null,
           usage: null,
@@ -2099,7 +2099,6 @@ describe("ThreadView active Run attribution via GroupRunSummary.thread_id", () =
               summary: "Inspecting Thread 1 logs",
             } as RunActivity["actions"][number],
           ],
-          plan: [],
           files: [],
           error: null,
           usage: null,
@@ -2121,7 +2120,6 @@ describe("ThreadView active Run attribution via GroupRunSummary.thread_id", () =
               summary: "Inspecting Thread 2 logs",
             } as RunActivity["actions"][number],
           ],
-          plan: [],
           files: [],
           error: null,
           usage: null,
@@ -3080,7 +3078,6 @@ describe("ThreadView coding conversations", () => {
           bot: "b1",
           step: 1,
           actions: [],
-          plan: [],
           files: [],
           error: null,
           usage: null,
@@ -3131,7 +3128,6 @@ describe("ThreadView coding conversations", () => {
               image: null,
             } as RunActivity["actions"][number],
           ],
-          plan: [],
           files: [],
           error: null,
           usage: null,
@@ -3154,7 +3150,6 @@ describe("ThreadView coding conversations", () => {
               image: null,
             } as RunActivity["actions"][number],
           ],
-          plan: [],
           files: [],
           error: null,
           usage: null,
@@ -5247,5 +5242,83 @@ describe("ThreadView Task Status refresh", () => {
     expect(view.command).toHaveBeenCalledWith("task_status_refresh", {
       tasks: expect.arrayContaining([taskA, taskB]),
     });
+  });
+});
+
+describe("ThreadView work progress", () => {
+  const entries = [
+    { title: "Read request", state: "done" as const },
+    { title: "Research", state: "done" as const },
+    { title: "Write report", state: "doing" as const },
+    { title: "Send report", state: "pending" as const },
+  ];
+
+  it("shows the dock bar for a working bound Task and opens the panel without clear", async () => {
+    const store = createWorkPlanStore();
+    store.seedPlan("g1", "t1", { entries, updated_at: "2026-01-01T10:00:00.000Z" });
+    flush();
+    const view = threadView({
+      workPlans: store,
+      tasks: [taskOf({ state: "in_progress", active_run: "r1" })],
+      summaries: [{ ...summary("t1", []), status: "working" }, summary("t2", [])],
+    });
+    const dock = await waitFor(() =>
+      element<HTMLButtonElement>(view.container, "[data-work-progress-dock]"),
+    );
+    expect(dock.textContent).toContain("2/4");
+    expect(dock.textContent).toContain("Working on: Write report");
+    expect(view.queryByRole("button", { name: "Work progress · 2/4" })).toBeNull();
+
+    flush(() => fireEvent.click(dock));
+    const panel = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-work-progress-panel]");
+      if (!found) throw new Error("no progress panel");
+      return found;
+    });
+    expect(panel.getAttribute("aria-modal")).toBeNull();
+    expect(panel.textContent).toContain("Write report");
+    expect(within(panel).queryByRole("button", { name: "Clear progress" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: /View run details/ })).toBeTruthy();
+    closeShortcutLayer();
+    flush();
+    await waitFor(() => expect(document.querySelector("[data-work-progress-panel]")).toBeNull());
+    view.unmount();
+  });
+
+  it("folds the count into the bound Task notice instead of a second dock row", async () => {
+    const store = createWorkPlanStore();
+    store.seedPlan("g1", "t1", { entries, updated_at: "2026-01-01T10:00:00.000Z" });
+    flush();
+    const view = threadView({
+      workPlans: store,
+      tasks: [
+        taskOf({
+          state: "blocked",
+          state_reason: "Waiting on PR-2",
+          active_run: null,
+        }),
+      ],
+      summaries: [{ ...summary("t1", []), status: "idle" }, summary("t2", [])],
+    });
+    const count = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: "Work progress · 2/4" }),
+    );
+    expect(count.textContent).toContain("2/4");
+    expect(count.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(view.container.querySelector("[data-work-progress-dock]")).toBeNull();
+
+    flush(() => fireEvent.click(count));
+    const panel = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-work-progress-panel]");
+      if (!found) throw new Error("no progress panel");
+      return found;
+    });
+    expect(panel.textContent).toContain("Work progress");
+    expect(panel.textContent).toContain("Waiting on PR-2");
+    expect(within(panel).queryByRole("button", { name: "Clear progress" })).toBeNull();
+    closeShortcutLayer();
+    flush();
+    await waitFor(() => expect(document.querySelector("[data-work-progress-panel]")).toBeNull());
+    view.unmount();
   });
 });

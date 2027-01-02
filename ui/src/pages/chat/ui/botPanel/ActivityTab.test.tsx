@@ -6,9 +6,11 @@ import type {
   BotActiveRunsResult,
   ChatStatus,
   Commands,
+  PlanEntry,
   RunActivity,
   RunListItem,
   RunListResult,
+  WorkPlanSummary,
 } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
@@ -65,11 +67,29 @@ function activityOf(overrides: Partial<RunActivity> = {}): RunActivity {
     run: "r1",
     step: 1,
     actions: [],
-    plan: [],
     files: [],
     error: null,
     usage: null,
     ...overrides,
+  };
+}
+
+function workPlanFixture(): { summary: WorkPlanSummary; entries: PlanEntry[] } {
+  const entries: PlanEntry[] = [
+    { title: "Collect facts", state: "done" },
+    { title: "Summarize", state: "doing" },
+    { title: "Deliver", state: "pending" },
+  ];
+  return {
+    summary: {
+      done: 1,
+      total: 3,
+      doing_count: 1,
+      current_title: "Summarize",
+      next_title: "Deliver",
+      updated_at: new Date().toISOString(),
+    },
+    entries,
   };
 }
 
@@ -104,6 +124,7 @@ function renderTab(
     onOpenActiveRun?: (run: RunListItem) => void;
     onOpenLimit?: () => void;
     onDrillChange?: (drilled: boolean) => void;
+    workPlan?: { summary: WorkPlanSummary; entries: PlanEntry[] | null } | null;
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: unknown) => {
@@ -131,6 +152,7 @@ function renderTab(
       connectionUncertain={() => false}
       current={() => options.current ?? null}
       isAdmin={() => true}
+      workPlan={() => options.workPlan ?? null}
       onOpenRun={options.onOpenRun}
       onOpenActiveRun={options.onOpenActiveRun}
       onOpenLimit={options.onOpenLimit}
@@ -214,36 +236,52 @@ describe("ActivityTab current work", () => {
     expect(view.queryByText("Step 1")).toBeNull();
   });
 
-  it("keeps the plan in the current section behind its progress row", () => {
-    const view = renderTab([], {
-      ...activityOf(),
-      plan: [
-        { title: "Line 1", state: "done" },
-        { title: "Line 2", state: "doing" },
-        { title: "Line 3", state: "pending" },
-      ],
+  it("renders the shared work progress list for the Chat's workPlan", () => {
+    const view = renderTab([], activityOf(), undefined, {
+      status: "working",
+      workPlan: workPlanFixture(),
     });
+    const progress = view.getByRole("region", { name: "Work progress" });
+    expect(view.container.querySelector("[data-bot-activity-work]")?.contains(progress)).toBe(true);
+    expect(within(progress).getByRole("heading", { level: 3, name: "Work progress" })).toBeTruthy();
+    expect(progress.querySelector("[data-work-progress-state]")?.textContent).toBe("In progress");
+    expect(progress.querySelector("[data-work-progress-done]")?.textContent).toBe("1");
+    expect(progress.querySelector("[data-work-progress-total]")?.textContent).toBe("/ 3");
+    expect(progress.querySelector("[data-work-progress-remaining]")?.textContent).toBe(
+      "2 steps left",
+    );
+
+    const list = within(progress).getByRole("list");
+    const steps = within(list).getAllByRole("listitem");
     expect(
-      view.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent),
-    ).toEqual(["Current work", "Recent work", "Usage"]);
-    const plan = view.getByRole("button", { name: /Plan.*1 of 3 done/ });
-    expect(plan.getAttribute("aria-expanded")).toBe("false");
-    expect(view.queryByText("Line 2")).toBeNull();
+      steps.map((step) => step.querySelector("[data-work-progress-step-title]")?.textContent),
+    ).toEqual(["Collect facts", "Summarize", "Deliver"]);
+    expect(
+      steps.map((step) => step.querySelector("[data-work-progress-step-word]")?.textContent),
+    ).toEqual(["Done", "In progress", "Not started"]);
+    expect(steps.map((step) => step.getAttribute("data-step"))).toEqual([
+      "done",
+      "doing",
+      "pending",
+    ]);
 
-    flush(() => fireEvent.click(plan));
-    expect(plan.getAttribute("aria-expanded")).toBe("true");
-    expect(plan.getAttribute("aria-controls")).toBeTruthy();
-    expect(view.getByText("Line 1")).toBeTruthy();
-    expect(view.getByText("Line 2")).toBeTruthy();
-    expect(view.getByText("Line 3")).toBeTruthy();
-    expect(view.getByText("Done")).toBeTruthy();
-    expect(view.getByText("In progress")).toBeTruthy();
-    expect(view.getByText("Pending")).toBeTruthy();
     expect(view.queryByText("The Bot shows its progress in its Chat.")).toBeNull();
+    expect(view.container.textContent).not.toContain("1 of 3 done");
+    expect(view.container.textContent).not.toContain("Pending");
+    expect(view.container.textContent).not.toContain("Not updated");
+  });
 
-    flush(() => fireEvent.click(plan));
-    expect(plan.getAttribute("aria-expanded")).toBe("false");
-    expect(view.queryByText("Line 2")).toBeNull();
+  it("hides work progress when the Chat has no workPlan", async () => {
+    const absent = renderTab([], activityOf());
+    await waitFor(() => expect(absent.getByText("No work yet.")).toBeTruthy());
+    expect(absent.container.querySelector("[data-bot-activity-work]")).toBeNull();
+    expect(absent.queryByRole("region", { name: "Work progress" })).toBeNull();
+    cleanup();
+
+    const explicitNull = renderTab([], activityOf(), undefined, { workPlan: null });
+    await waitFor(() => expect(explicitNull.getByText("No work yet.")).toBeTruthy());
+    expect(explicitNull.container.querySelector("[data-bot-activity-work]")).toBeNull();
+    expect(explicitNull.queryByRole("region", { name: "Work progress" })).toBeNull();
   });
 });
 

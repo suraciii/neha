@@ -335,7 +335,6 @@ async function mountGroupThreads(options: ThreadSliceOptions = {}) {
         onCreateBoard: () => {},
         onOpenBoardTask: () => {},
         onOpenRun: () => {},
-        onOpenPlan: () => {},
         onOpenPlugins: () => {},
         onOpenModelsSettings: () => {},
         onOpenPersonalModelsSettings: () => {},

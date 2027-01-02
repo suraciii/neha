@@ -265,7 +265,6 @@ async function mountGroupActivity(options: ActivitySliceOptions = {}) {
         onCreateBoard: () => {},
         onOpenBoardTask: () => {},
         onOpenRun: (run) => setOpenRunId(run),
-        onOpenPlan: () => {},
         onOpenPlugins: () => {},
         onOpenModelsSettings: () => {},
         onOpenPersonalModelsSettings: () => {},

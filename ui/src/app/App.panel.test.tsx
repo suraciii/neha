@@ -242,7 +242,7 @@ describe("the Bot details panel", () => {
     expect(element(view, "[data-bot-instructions-saved]").textContent).toBe("Saved");
   });
 
-  it("says what the Bot is doing, and how far its plan has come", async () => {
+  it("says what the Bot is doing, and shows the shared work progress list", async () => {
     const view = await openChat();
     record("neha.run.started", {
       chat: "h1",
@@ -251,21 +251,25 @@ describe("the Bot details panel", () => {
       command: "c1",
       message: "m1",
     });
-    record("neha.run.planned", { run: "r1", step: 1, call: "call1", entries: plan(5, 2) });
+    record("neha.work_plan.updated", {
+      chat: "h1",
+      run: "r1",
+      step: 1,
+      call: "call1",
+      entries: plan(5, 2),
+    });
     await waitFor(() => expect(element(view, ".roster__state").textContent).toContain("Working"));
     await openBotPanel(view);
 
     await openBotTab(view, "activity");
-    await waitFor(() => expect(panelText(view, "Current work")).toContain("Working"));
-    expect(panelText(view, "Current work")).toContain("2 of 5 done");
-    expect(panelText(view, "Current work")).toContain("Workstation");
-    const planRow = view.getByRole("button", { name: /Plan.*2 of 5 done/ });
-    expect(planRow.getAttribute("aria-expanded")).toBe("false");
-    expect(view.queryByText("Line 3")).toBeNull();
-    flush(() => fireEvent.click(planRow));
-    expect(planRow.getAttribute("aria-expanded")).toBe("true");
+    await waitFor(() => expect(panelText(view, "Current work")).toContain("Work progress"));
+    const current = panelText(view, "Current work");
+    expect(current).toContain("Working");
+    expect(current).toContain("/ 5");
+    expect(current).toContain("3 steps left");
+    expect(current).toContain("Workstation");
     expect(view.getByText("Line 3")).toBeTruthy();
-    expect(view.getByText("In progress")).toBeTruthy();
+    expect(view.getAllByText("In progress").length).toBeGreaterThan(0);
     expect(view.getAllByText("Done")).toHaveLength(2);
 
     // A failed Run says why it failed.

@@ -51,6 +51,7 @@ import type {
   VaultEntry,
   VaultRequest,
 } from "@/shared/api";
+import type { WorkPlanStore } from "@/shared/lib/chat";
 import type { ActionTarget } from "@/shared/lib/navigation";
 import type { CredentialActionOutcome, CredentialSubmission } from "@/shared/lib/vault";
 import type {
@@ -88,6 +89,8 @@ export interface ChatFlatProps {
   // The runtime-owned snapshots of visited Group Threads and Group workspace
   // lists; omitted by tests that exercise the cold path only.
   threadCache?: ThreadCache;
+  // The persistent work-progress store shared by every surface.
+  workPlans?: WorkPlanStore;
   // The visual load state of the open Conversation.
   conversationLoadState?: ConversationLoadState;
   // The first authoritative Message and Card read has landed.
@@ -439,9 +442,6 @@ export interface ChatFlatProps {
   // Opens the app-level Run details reader over this mounted Chat. An action
   // row carries the action the reader should land on.
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
-  // Opens the current single-Chat Run's plan quick look. The page builds the
-  // live plan and Stop permission from the Run this row showed.
-  onOpenPlan?: (run: string, trigger: HTMLElement) => void;
   // Opens the Plugins page where an app Card's server signs in. An app that
   // needs a sign-in offers the control only when the Chat was given one.
   onOpenPlugins?: () => void;
@@ -550,6 +550,7 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
     session: {
       conversationId: read("conversationId"),
       threadCache: flat.threadCache as ThreadCache | undefined,
+      workPlans: flat.workPlans as WorkPlanStore | undefined,
       conversationLoadState: () => {
         const explicit = flat.conversationLoadState;
         if (explicit !== undefined) {
@@ -749,7 +750,6 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       onOpenAllTasks: fn("onOpenAllTasks"),
       onOpenGroupBoard: fn("onOpenGroupBoard"),
       onOpenRun: fn("onOpenRun"),
-      onOpenPlan: read("onOpenPlan"),
       onOpenPlugins: fn("onOpenPlugins"),
       onOpenModelsSettings: fn("onOpenModelsSettings"),
       onOpenBotComputerSettings: fn("onOpenBotComputerSettings"),

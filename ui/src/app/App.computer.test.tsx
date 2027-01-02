@@ -5,8 +5,7 @@
 import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { PlanEntry } from "@/shared/api";
-import { setLocale, t } from "@/shared/i18n";
+import { setLocale } from "@/shared/i18n";
 import { emitComputerChanged, space } from "@/test/fakeSpace";
 import {
   desktop,
@@ -25,23 +24,10 @@ import {
 } from "@/test/view";
 import { openComputer, openComputers } from "./App.manage.testkit";
 
-const planProgressHook = vi.hoisted(() => ({
-  override: null as ((plan: readonly PlanEntry[]) => { done: number; total: number }) | null,
-}));
-
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
-
-vi.mock("@/pages/chat/model/runs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/pages/chat/model/runs")>();
-  return {
-    ...actual,
-    planProgress: (plan: readonly PlanEntry[]) =>
-      planProgressHook.override ? planProgressHook.override(plan) : actual.planProgress(plan),
-  };
-});
 
 // A Chat that holds a Message, so its Run's activity has a request to follow.
 function workingChat(run: string | null = null) {
@@ -57,15 +43,6 @@ function workingChat(run: string | null = null) {
     run,
     file: null,
   });
-}
-
-// A plan of `total` lines where the first `done` lines are done, the next is
-// being worked on, and the rest wait.
-function plan(total: number, done: number): PlanEntry[] {
-  return Array.from({ length: total }, (_, index) => ({
-    title: `Line ${index + 1}`,
-    state: index < done ? "done" : index === done ? "doing" : "pending",
-  }));
 }
 
 // What one fact row of the panel says, found by its label.
@@ -204,13 +181,25 @@ describe("the Chat's Computer panel", () => {
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
   });
 
-  it("keeps the count beside the approval state without opening a live plan", async () => {
+  it("opens Run details from the current-work row while an approval waits", async () => {
     workingChat("r1");
     desktop();
     const view = await inspectComputer();
     record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
-    record("neha.run.planned", { run: "r1", step: 1, call: "call1", entries: plan(4, 2) });
-    await waitFor(() => expect(stateText(view)).toBe("Line 3"));
+    record("neha.work_plan.updated", {
+      chat: "h1",
+      run: "r1",
+      step: 1,
+      call: "call1",
+      entries: [
+        { title: "Line 1", state: "done" },
+        { title: "Line 2", state: "done" },
+        { title: "Line 3", state: "doing" },
+        { title: "Line 4", state: "pending" },
+      ],
+    });
+    await waitFor(() => expect(stateText(view)).toBe("Working"));
+    expect(element(view, ".computer__ongoing-sub").textContent).toBe("View details");
 
     space.statuses.h1 = "waiting";
     space.approvals.push({
@@ -243,7 +232,8 @@ describe("the Chat's Computer panel", () => {
       cautions: [],
     });
     await waitFor(() => expect(stateText(view)).toBe("Waiting on you"));
-    expect(element(view, ".computer__ongoing-sub").textContent).toBe("2 of 4 done");
+    expect(element(view, ".computer__ongoing-sub").textContent).toBe("View details");
+    expect(view.baseElement.querySelector(".plan-peek")).toBeNull();
     flush(() => fireEvent.click(element(view, "button.computer__ongoing")));
     await waitFor(() =>
       expect(element(view, "[data-run-details]").getAttribute("data-run-details")).toBe("r1"),
@@ -428,38 +418,7 @@ describe("the Chat's Computer panel", () => {
     expect(awake.container.querySelector(".computer__fact dd .state-text--online")).toBeTruthy();
   });
 
-  it("keeps the open plan in sync with the summary and folds long completed histories", async () => {
-    workingChat("r1");
-    desktop();
-    const view = await inspectComputer();
-    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
-    await waitFor(() => expect(stateText(view)).toBe("Working"));
-
-    record("neha.run.planned", { run: "r1", step: 1, call: "call1", entries: plan(7, 3) });
-    await waitFor(() => expect(stateText(view)).toBe("Line 4"));
-    expect(view.baseElement.querySelector(".plan-peek")).toBeNull();
-    flush(() => fireEvent.click(element(view, "button.computer__ongoing")));
-    const progress = await waitFor(() => element(view, ".plan-peek__progress"));
-    expect(progress.getAttribute("role")).toBe("status");
-    expect(progress.textContent).toBe("3 of 7 done");
-    expect(view.baseElement.querySelectorAll(".plan-peek__step")).toHaveLength(7);
-    expect(element(view, ".activity__title").textContent).toBe("Line 4 · 3/7");
-
-    // The record replaces the plan, and the panel follows it.
-    record("neha.run.planned", { run: "r1", step: 1, call: "call1", entries: plan(7, 5) });
-    await waitFor(() => expect(progress.textContent).toBe("5 of 7 done"));
-    expect(stateText(view)).toBe("Line 6");
-    expect(element(view, '.plan-peek [aria-current="step"] .plan-peek__title').textContent).toBe(
-      "Line 6",
-    );
-    expect(view.baseElement.querySelectorAll(".plan-peek__step")).toHaveLength(2);
-    flush(() => fireEvent.click(element(view, ".plan-peek__completed-toggle")));
-    expect(view.baseElement.querySelectorAll(".plan-peek__step")).toHaveLength(7);
-    expect(element(view, ".activity__title").textContent).toBe("Line 6 · 5/7");
-    await drain();
-  });
-
-  it("keeps raw steps and tool logs out of the overview when there is no plan", async () => {
+  it("keeps raw steps and tool logs out of the overview", async () => {
     workingChat();
     desktop();
     const view = await inspectComputer();
@@ -572,45 +531,5 @@ describe("the Chat's Computer panel", () => {
     expect(view.getByText("详情")).toBeTruthy();
     expect(view.getByRole("tab", { name: "活动" }).getAttribute("aria-selected")).toBe("true");
     expect(fact(view, "工作目录")).toBe("/w");
-  });
-
-  it("derives the Chat plan count from one shared rule across roster, activity, and panel", async () => {
-    planProgressHook.override = (entries) => ({ done: entries.length, total: entries.length });
-    try {
-      workingChat("r1");
-      desktop();
-      const view = await openChat();
-      await openComputerPanel(view);
-      record("neha.run.started", {
-        chat: "h1",
-        run: "r1",
-        bot: "b1",
-        command: "c1",
-        message: "m1",
-      });
-      await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
-      record("neha.run.planned", {
-        run: "r1",
-        step: 1,
-        call: "call1",
-        entries: [
-          { title: "Read the report", state: "done" },
-          { title: "Write the summary", state: "doing" },
-        ],
-      });
-
-      await waitFor(() => expect(stateText(view)).toBe("Write the summary"));
-      flush(() => fireEvent.click(element(view, "button.computer__ongoing")));
-      await waitFor(() =>
-        expect(element(view, ".plan-peek__progress").textContent).toBe("2 of 2 done"),
-      );
-      expect(element(view, ".activity__title").textContent).toBe("Write the summary · 2/2");
-      const states = Array.from(view.container.querySelectorAll(".roster__state")).map(
-        (state) => state.textContent ?? "",
-      );
-      expect(states).toContain(t("roster.solo.workingSteps", { done: 2, total: 2 }));
-    } finally {
-      planProgressHook.override = null;
-    }
   });
 });
