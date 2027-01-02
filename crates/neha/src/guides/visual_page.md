@@ -38,11 +38,11 @@ paper-and-ink theme. `theme: "isolated"` injects no base CSS or tokens: declare
 
 ### 1. Diagram-first, prose as annotation
 
-- **Concepts, concurrency, architectures, state machines, and flows use an
-  inline `<svg class="diagram" viewBox="...">`** with lanes/nodes,
+- **Interactive concepts, concurrency, architectures, state machines, and flows
+  use an inline `<svg class="diagram" viewBox="...">`** with lanes/nodes,
   `<defs><marker>` arrows, and highlights.
 - **Never fake a diagram with text boxes and Unicode arrows (`↓`, `→`).**
-  Keep copy brief: one takeaway per callout or caption.
+  Keep copy brief: one takeaway per callout/caption.
 
 ### 2. Pick the right visual form
 
