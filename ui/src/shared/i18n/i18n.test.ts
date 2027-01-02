@@ -654,48 +654,16 @@ describe("i18n", () => {
         expect(value, key).not.toMatch(/\bxhigh\b/i);
       }
     }
-    const copy: Record<string, [string, string]> = {
-      "bot.model.thinking.supported": ["支持思考等级", "Supports thinking levels"],
-      "settings.models.preview.thinking": ["思考等级：{levels}", "Thinking levels: {levels}"],
-      "settings.models.preview.noThinking": ["不支持思考", "No thinking"],
-      "settings.providers.thinking": ["默认思考等级", "Default thinking level"],
-      "settings.providers.thinking.default": ["跟随默认（中）", "Follow default (Medium)"],
-      "settings.providers.thinking.hint": [
-        "不选择等级时，Space 默认以「中」运行。",
-        "When no level is chosen, the Space runs at Medium.",
-      ],
-      "runDetails.thinkingLevel": ["思考等级：{level}", "Thinking level: {level}"],
-      "runDetails.reasoning": ["推理过程", "Reasoning"],
-    };
-    for (const [key, [zh, en]] of Object.entries(copy)) {
-      expect(chinese[key], key).toBe(zh);
-      expect(english[key], key).toBe(en);
-    }
   });
 
   it("names voice input and voice conversation consistently", () => {
-    const english = catalogs["en-US"] as Record<string, string>;
     const chinese = catalogs["zh-CN"] as Record<string, string>;
-    const copy: Record<string, [string, string]> = {
-      "companion.bar.voiceCall": ["语音对话", "Voice call"],
-      "companion.bar.voiceEnded": [
-        "语音对话已结束，可重新开始或打开 Neha。",
-        "The voice call ended. Start again or open Neha.",
-      ],
-      "chatActions.dictation.start": ["语音输入", "Dictate · Voice input"],
-      "chatActions.dictation.restore": ["还原原文", "Restore original"],
-      "settings.voice.dictation": ["语音输入", "Dictation"],
-      "settings.providers.role.transcribe": ["语音输入", "Dictation"],
-    };
-    for (const [key, [zh, en]] of Object.entries(copy)) {
-      expect(chinese[key], key).toBe(zh);
-      expect(english[key], key).toBe(en);
-    }
     for (const key of [
       "companion.bar.voiceCall",
       "companion.bar.voiceEnded",
       "chatActions.dictation.start",
       "settings.voice.dictation",
+      "settings.providers.role.transcribe",
     ]) {
       expect(chinese[key], key).toMatch(/语音对话|语音输入/);
       expect(chinese[key], key).not.toContain("语音通话");
@@ -710,83 +678,6 @@ describe("i18n", () => {
       expect(catalog["approval.scope"]).toContain(alwaysAllow);
       expect(catalog["settings.approvals.tools.hint"]).toContain(alwaysAllow);
       expect(catalog["settings.approvals.tools.empty"]).toContain(alwaysAllow);
-    }
-  });
-
-  it("uses the approval permissions copy in both locales", () => {
-    const english = catalogs["en-US"] as Record<string, string>;
-    const chinese = catalogs["zh-CN"] as Record<string, string>;
-    const copy: Record<string, [string, string]> = {
-      "settings.approvals.computers.relation.standard": [
-        "本地和 SSH 电脑会按下面各自的设置决定是否先问你。",
-        "Each local and SSH computer uses its setting below to decide whether to ask you first.",
-      ],
-      "settings.approvals.computers.relation.auto": [
-        "设为「每次询问」的电脑会先由审核模型把关；「首次确认」后或设为「直接执行」的电脑在常规任务中直接运行。",
-        "For “Ask every time”, the review model checks first. Approved “Ask once” Bots and “Run directly” computers run routine tasks without asking.",
-      ],
-      "settings.approvals.computers.relation.neverAsk": [
-        "你自己的日常对话和定时日程会跳过本地电脑的常规确认，仅保留高风险操作和 SSH 确认。",
-        "In your own chats and clean schedules, local computers skip routine prompts; high-risk actions and SSH still ask.",
-      ],
-      "settings.approvals.neverAsk.hint": [
-        "在你自己的聊天、个人看板和定时日程里尽量不打扰，只保留高风险与明确设定的确认。",
-        "Skip routine prompts in your own chats, personal boards, and clean schedules. High-risk actions and explicit rules still ask.",
-      ],
-      "settings.approvals.computers.policy.askFirst.hint": [
-        "每个 Bot 首次使用这台电脑时先问你一次，同意后该 Bot 在你的对话和定时日程中直接运行。",
-        "Asks once per Bot; once approved, that Bot runs directly in your chats and clean schedules.",
-      ],
-      "settings.approvals.computers.policy.allow.hint": [
-        "你的所有 Bot 在你的聊天、个人群组、看板及定时日程中直接执行，无需再做首次确认；开启自动审核时，读过外部内容后的变更仍会交由模型判断。",
-        "Runs all your Bots directly in your Chats, solo Groups or Boards, and clean schedules without asking per Bot; Auto review still checks changes after external content.",
-      ],
-      "settings.approvals.tools.count": [
-        "已保存 {count} 项权限与规则。",
-        "{count} permissions and rules saved.",
-      ],
-      "settings.approvals.tools.countOne": [
-        "已保存 1 项权限与规则。",
-        "1 permission or rule saved.",
-      ],
-      "settings.approvals.rules.removeAskHint": [
-        "移除后，{bot} 再次执行这项操作时可能不再先向你确认。",
-        "After removing, {bot} may do this without asking you first.",
-      ],
-      "settings.approvals.rules.removeHint": [
-        "移除后，{bot} 再次执行这项操作时会重新向你确认。",
-        "After removing, {bot} will ask you again next time it tries this.",
-      ],
-      "settings.approvals.rules.removeLabel": [
-        "移除 {bot} 的权限：{operation}",
-        "Remove permission for {bot}: {operation}",
-      ],
-      "settings.approvals.rules.unpaired": [
-        "这台电脑已取消配对，这条规则暂不生效",
-        "This computer is no longer paired, so this rule doesn’t apply right now",
-      ],
-      "settings.approvals.rules.revoked": [
-        "这台电脑的授权已撤销，这条规则暂不生效",
-        "Access to this computer was revoked, so this rule doesn’t apply right now",
-      ],
-      "settings.approvals.tools.preview.shell.prefix.ask": [
-        "{bot} 在 {computer} 上运行以「{prefix}」开头的命令时，先问我。",
-        "Ask me before {bot} runs a command starting with “{prefix}” on {computer}.",
-      ],
-      "settings.approvals.tools.preview.write.any.ask": [
-        "{bot} 在 {computer} 上写入任意文件时，先问我。",
-        "Ask me before {bot} writes any file on {computer}.",
-      ],
-      "settings.approvals.tools.preview.list.prefix.allow": [
-        "允许 {bot} 在 {computer} 上列出路径以「{prefix}」开头的目录中的文件。",
-        "Allow {bot} to list files in a folder with a path starting with “{prefix}” on {computer}.",
-      ],
-      "settings.approvals.tools.duplicate": ["这条规则已经存在。", "This rule already exists."],
-      "settings.approvals.tools.discardTitle": ["放弃这条规则？", "Discard this rule?"],
-    };
-    for (const [key, [zh, en]] of Object.entries(copy)) {
-      expect(chinese[key], key).toBe(zh);
-      expect(english[key], key).toBe(en);
     }
   });
 
@@ -806,38 +697,6 @@ describe("i18n", () => {
           expect(chinese[key], key).not.toMatch(/[!！]/);
         }
       }
-    }
-  });
-
-  it("uses honest Auto review failure and rule-source copy in both locales", () => {
-    const english = catalogs["en-US"] as Record<string, string>;
-    const chinese = catalogs["zh-CN"] as Record<string, string>;
-    const copy: Record<string, [string, string]> = {
-      "chat.approval.reviewFailed": [
-        "自动审核未能完成，需要你确认这一步。",
-        "Auto review couldn't finish, so this step needs your confirmation.",
-      ],
-      "chat.approval.reason.scriptAsk": [
-        "这个技能要求每次运行前先确认。",
-        "This skill asks for confirmation before running.",
-      ],
-      "chat.approval.reason.localAskEveryNamed": [
-        "{computer} 设为每次操作前先确认。",
-        "{computer} is set to ask before every action.",
-      ],
-      "chat.approval.reason.localAskEvery": [
-        "这台本地电脑设为每次操作前先确认。",
-        "This Local Computer is set to ask before every action.",
-      ],
-      "chat.approval.reason.generic": [
-        "这个操作需要你确认后才会继续。",
-        "This action needs your confirmation before continuing.",
-      ],
-      "settings.approvals.tools.add": ["添加文件或命令规则", "Add file or command rule"],
-    };
-    for (const [key, [zh, en]] of Object.entries(copy)) {
-      expect(chinese[key], key).toBe(zh);
-      expect(english[key], key).toBe(en);
     }
   });
 

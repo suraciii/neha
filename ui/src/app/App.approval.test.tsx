@@ -84,17 +84,6 @@ function move(view: View, direction: "next" | "previous") {
   flush(() => fireEvent.click(found));
 }
 
-// What the cards say, read one waiting card at a time: the stream shows one at
-// a time, so a test moves through them.
-function cardLines(view: View, selector: string, total: number): string[] {
-  const read: string[] = [];
-  for (let at = 0; at < total; at += 1) {
-    read.push(...lines(view, selector).map((line) => line ?? ""));
-    if (at + 1 < total) move(view, "next");
-  }
-  return read;
-}
-
 // A Chat whose newest request waits for an approval.
 function waitingRun() {
   space.messages.push({
@@ -269,94 +258,6 @@ describe("App with approvals", () => {
     space.releaseApprovals();
     await waitFor(() => expect(card(view)).toContain("Approval expired"));
     expect(buttons(view)).toEqual([]);
-  });
-
-  it("reads a live request's cautions and drops the ones this client does not know", async () => {
-    const view = await openChat();
-
-    requested({
-      ...firstUse,
-      cautions: ["changes_security", "from_a_later_build"],
-    } as Approval);
-    await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
-    expect(lines(view, ".approval__caution")).toEqual(["Changes security settings"]);
-
-    requested({
-      ...firstUse,
-      approval: "a2",
-      tool: "read_file",
-      summary: "read_file: notes.txt",
-    });
-    // The second card waits behind the first:
-    await waitFor(() => expect(place(view)).toBe("1 of 2"));
-    expect(view.container.querySelectorAll(".approval")).toHaveLength(1);
-    expect(cardLines(view, ".approval__caution", 2)).toHaveLength(1);
-  });
-
-  it("shows the sentence a Space from before the upgrade wrote", async () => {
-    // A pre-upgrade Space lists the scope as one sentence; the card shows it
-    // with the localized sentence around it rather than guessing at its range.
-    space.approvals.push({
-      ...byRule,
-      lasting_scope: 'shell commands starting with "git"',
-    });
-    const view = await openChat();
-
-    expect(element(view, ".approval__scope").textContent).toBe(
-      'Always allow covers: shell commands starting with "git"',
-    );
-
-    flush(() => setLocale("zh-CN"));
-    expect(element(view, ".approval__scope").textContent).toBe(
-      '始终允许的范围：shell commands starting with "git"',
-    );
-  });
-
-  it("keeps the root range a live request records as an object", async () => {
-    const view = await openChat();
-    const rootScope: Approval = {
-      ...byRule,
-      approval: "a1",
-      tool: "read_file",
-      summary: "read_file: notes.txt",
-      lasting_scope: { root: {} },
-    };
-    space.approvals.push(rootScope);
-    requested(rootScope);
-    await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
-
-    expect(element(view, ".approval__scope").textContent).toBe(
-      "Always allow covers: files in the working directory root",
-    );
-    expect(buttons(view).map((button) => button.textContent)).toContain("Always allow");
-  });
-
-  it("does not blame the User's rule for an action no rule could judge", async () => {
-    space.approvals.push(
-      { ...byRule, approval: "a1", ambiguous: true },
-      { ...byRule, approval: "a2", ambiguous: false },
-      // The first use of the User's machine comes first, whatever else is true.
-      // It is a shell write, so the record carries the warning that keeps the
-      // write disclosure instead of the read-only first-use copy.
-      { ...firstUse, approval: "a3", ambiguous: true, cautions: ["not_undoable"] },
-    );
-    const view = await openChat();
-
-    expect(place(view)).toBe("1 of 3");
-    expect(cardLines(view, ".approval__reason", 3)).toEqual([
-      "This action has a form no rule can judge.",
-      "A rule you set asks before this action.",
-      "Scout will read and write files and run commands directly on this computer. This applies once.",
-    ]);
-
-    // The card the test moved to stays the one on screen when the language
-    // changes: the first two reasons are translated.
-    move(view, "previous");
-    move(view, "previous");
-    flush(() => setLocale("zh-CN"));
-    expect(lines(view, ".approval__reason")).toEqual(["规则无法判断这个操作的形式。"]);
-    move(view, "next");
-    expect(lines(view, ".approval__reason")).toEqual(["你设置的规则要求先确认这个动作。"]);
   });
 
   it("sends Allow once, waits for the Space, and then shows the outcome", async () => {

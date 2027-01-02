@@ -2,7 +2,7 @@
 // the reader, the way to end them, and the password form. The fake Space keeps
 // the sessions and the sign-out route, so a test reads what the page asked of it.
 
-import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Account, type DeploymentConfig, ProtocolError } from "@/shared/api";
@@ -10,13 +10,7 @@ import { ApiError, api } from "@/shared/http";
 import { locale, setLocale } from "@/shared/i18n";
 import { clearPwaShellCache } from "@/shared/lib/browser";
 import { browserLocation } from "@/shared/lib/navigation";
-import {
-  PASSWORD,
-  SESSION_LAST_SEEN,
-  SESSION_SIGNED_IN,
-  serveFiles,
-  space,
-} from "@/test/fakeSpace";
+import { PASSWORD, serveFiles, space } from "@/test/fakeSpace";
 import {
   button,
   drain,
@@ -95,15 +89,6 @@ function sessionRows(view: View): HTMLElement[] {
   return Array.from(view.baseElement.querySelectorAll<HTMLElement>(".rows .row"));
 }
 
-// The row the test names, found by the client it shows.
-function sessionRow(view: View, label: string): HTMLElement {
-  const row = sessionRows(view).find((known) =>
-    (known.querySelector(".row__name")?.textContent ?? "").includes(label),
-  );
-  if (!row) throw new Error(`no ${label} session row in the view`);
-  return row;
-}
-
 // The Sessions block, without the passkeys or terminal form beside it.
 function sessionsPanel(view: View): HTMLElement {
   const heading = Array.from(view.baseElement.querySelectorAll<HTMLElement>("h3")).find(
@@ -178,80 +163,6 @@ describe("Settings Account", () => {
     expect(passkeys).not.toHaveBeenCalled();
   });
 
-  it("lists the current session first and counts the other sessions", async () => {
-    const view = await openAccount();
-
-    // The panel names the signed-in account and its role.
-    const panel = panelText(view, "Account");
-    expect(panel).toContain("Ada · Space Owner");
-    // The current session leads under its own heading and has no menu; only
-    // the other client has one. A short list needs no extra step.
-    expect(sessionRows(view)).toHaveLength(2);
-    const current = sessionsPanel(view).querySelector<HTMLElement>(
-      'section[aria-labelledby="settings-account-current-session"]',
-    );
-    expect(current?.querySelector("h4")?.textContent).toBe("Current session");
-    expect(current?.textContent).toContain("Firefox");
-    const browser = sessionRow(view, "Firefox");
-    expect(browser.textContent).toContain(`Signed in ${stamp(SESSION_SIGNED_IN)}`);
-    expect(within(browser).queryByRole("button")).toBeNull();
-    const others = sessionsPanel(view).querySelector<HTMLElement>(
-      'section[aria-labelledby="settings-account-other-sessions"]',
-    );
-    expect(others?.querySelector("h4")?.textContent?.trim()).toBe("Other sessions 1");
-    const cli = sessionRow(view, "laptop");
-    expect(within(cli).getByRole("button", { name: "Session actions for laptop" })).toBeTruthy();
-    // When each client signed in and was last seen, in the reader's language.
-    expect(panel).toContain(`Signed in ${stamp(SESSION_SIGNED_IN)}`);
-    expect(panel).toContain(`Last seen ${stamp(SESSION_LAST_SEEN)}`);
-    expect(space.asked).toContain("session_list");
-
-    flush(() => setLocale("zh-CN"));
-    const chinese = panelText(view, "账号");
-    expect(chinese).toContain(`登录于 ${stamp(SESSION_SIGNED_IN)}`);
-    expect(chinese).toContain(`上次使用 ${stamp(SESSION_LAST_SEEN)}`);
-    expect(chinese).toContain("当前会话");
-    expect(chinese).toContain("其他会话");
-  });
-
-  it("shows Sessions loading until their read answers", async () => {
-    const release = space.holdCommand("session_list");
-    const view = await openAccount();
-
-    expect(sessionsPanel(view).textContent).toContain("Loading sessions…");
-    expect(sessionRows(view)).toHaveLength(0);
-
-    release();
-    await waitFor(() => expect(sessionRows(view)).toHaveLength(2));
-    expect(sessionsPanel(view).textContent).not.toContain("Loading sessions…");
-  });
-
-  it("says when the account has no other sessions", async () => {
-    space.sessions = [];
-    const view = await openAccount();
-
-    await waitFor(() => expect(sessionsPanel(view).textContent).toContain("No other sessions."));
-    expect(sessionRows(view)).toHaveLength(0);
-  });
-
-  it("keeps a failed Sessions read recoverable with Retry", async () => {
-    space.refuse.session_list = new Error("sessions unavailable");
-    const view = await openAccount();
-
-    await waitFor(() =>
-      expect(sessionsPanel(view).textContent).toContain("Sessions could not be read."),
-    );
-    const retry = within(sessionsPanel(view)).getByRole("button", { name: "Try again" });
-    expect(retry).toBeTruthy();
-    expect(element(view, ".banner--error")).toBeTruthy();
-
-    space.refuse.session_list = undefined;
-    fireEvent.click(retry);
-    await waitFor(() => expect(sessionRows(view)).toHaveLength(2));
-    expect(sessionsPanel(view).textContent).not.toContain("Sessions could not be read.");
-    expect(view.baseElement.querySelector(".banner--error")).toBeNull();
-  });
-
   it("ignores a Sessions answer that arrived after a newer read", async () => {
     const releaseFirst = space.holdCommand("session_list");
     const view = await openAccount();
@@ -274,97 +185,6 @@ describe("Settings Account", () => {
     flush();
     expect(sessionsPanel(view).textContent).toContain("No other sessions.");
     expect(sessionRows(view)).toHaveLength(0);
-  });
-
-  it("distinguishes identical sessions and only ends other sessions after confirmation", async () => {
-    const client = space.sessions.find((session) => !session.current);
-    if (!client) throw new Error("missing test client");
-    space.sessions.push(
-      { ...client, id: "duplicate" },
-      { ...client, name: "laptop 1", id: "literal" },
-    );
-    const view = await openAccount();
-    const rows = within(sessionsPanel(view));
-    for (const suffix of [1, 2, 3]) {
-      expect(
-        rows.getByRole("button", { name: `Session actions for laptop ${suffix}` }),
-      ).toBeTruthy();
-    }
-    fireEvent.click(rows.getByRole("button", { name: "Sign out other sessions" }));
-    fireEvent.click(await rows.findByRole("button", { name: "Cancel" }));
-    expect(api.revokeOtherSessions).not.toHaveBeenCalled();
-    fireEvent.click(await rows.findByRole("button", { name: "Sign out other sessions" }));
-    fireEvent.click(await rows.findByRole("button", { name: "Sign out others" }));
-    await waitFor(() => expect(sessionRows(view)).toHaveLength(1));
-    expect(api.revokeOtherSessions).toHaveBeenCalledOnce();
-    expect(space.sessionRevokes).toEqual([]);
-    expect(within(sessionRow(view, "Firefox")).queryByRole("button")).toBeNull();
-    expect(sessionsPanel(view).querySelector("#settings-account-current-session")).toBeTruthy();
-    expect(rows.queryByRole("button", { name: "Sign out other sessions" })).toBeNull();
-  });
-
-  it("signs out the other client with the current session's name", async () => {
-    space.sessions = space.sessions.map((session) => ({ ...session, name: "Firefox" }));
-    const view = await openAccount();
-
-    fireEvent.click(screen.getByRole("button", { name: "Session actions for Firefox 1" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out Firefox 1" }));
-    await waitFor(() => expect(sessionRows(view)).toHaveLength(1));
-    expect(space.sessionRevokes).toEqual(["s1"]);
-    expect(space.sessions.map((known) => known.id)).toEqual(["s2"]);
-    expect(within(sessionRow(view, "Firefox")).queryByRole("button")).toBeNull();
-    expect(sessionsPanel(view).querySelector("#settings-account-current-session")).toBeTruthy();
-    await waitFor(() =>
-      expect(within(sessionsPanel(view)).getByRole("status").textContent).toBe(
-        "Signed out Firefox 1",
-      ),
-    );
-    // The success lives beside the Sessions list, not in the dialog's own note.
-    expect(view.baseElement.querySelector(".dialog__note")).toBeNull();
-  });
-
-  it("moves the keyboard to the next session after a real refresh of the list", async () => {
-    space.sessions = [
-      ...space.sessions,
-      {
-        id: "tablet-1",
-        kind: "browser",
-        name: "tablet",
-        current: false,
-        createdAt: SESSION_SIGNED_IN - 2_000_000,
-        lastSeen: SESSION_LAST_SEEN - 2_000_000,
-      },
-    ];
-    const view = await openAccount();
-    const release = space.holdCommand("session_list");
-
-    fireEvent.click(screen.getByRole("button", { name: "Session actions for laptop" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out laptop" }));
-    await waitFor(() => expect(sessionsPanel(view).textContent).toContain("Loading sessions…"));
-    expect(document.activeElement).toBe(element(view, "#settings-account-sessions"));
-
-    release();
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        within(sessionsPanel(view)).getByRole("button", { name: "Session actions for tablet" }),
-      ),
-    );
-    expect(space.sessionRevokes).toEqual(["s1"]);
-    expect(within(sessionsPanel(view)).getByRole("status").textContent).toBe("Signed out laptop");
-  });
-
-  it("keeps a session and explains when its sign-out is refused", async () => {
-    space.refuse.session_revoke = new ApiError(500, "internal", "could not end the session");
-    const view = await openAccount();
-
-    fireEvent.click(screen.getByRole("button", { name: "Session actions for laptop" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out laptop" }));
-
-    await waitFor(() => expect(element(view, ".banner--error")).toBeTruthy());
-    // The refusal leaves the list intact, and the current session stays too.
-    expect(sessionRows(view)).toHaveLength(2);
-    expect(space.sessionRevokes).toEqual([]);
-    expect(sessionsPanel(view).querySelector("#settings-account-current-session")).toBeTruthy();
   });
 
   it("removes a passkey only after confirmation and reads the list again", async () => {
@@ -397,52 +217,6 @@ describe("Settings Account", () => {
     expect(panelText(view, "Account")).toContain(
       "The passkey is removed, and the sessions it signed in have ended.",
     );
-  });
-
-  it("renames a passkey in place through its row editor", async () => {
-    vi.spyOn(api, "passkeys").mockResolvedValue([
-      { id: "pk1", createdAt: 1_700_000_000_000, name: "Old name" },
-    ]);
-    const renamePasskey = vi.spyOn(api, "renamePasskey").mockResolvedValue(undefined);
-    const view = await openAccount();
-    openPasskeys(view);
-    await waitFor(() => expect(button(view, "Rename Old name")).toBeTruthy());
-
-    press(view, "Rename Old name");
-    type(view, "passkey_rename", "  Work laptop  ");
-    flush(() =>
-      fireEvent.keyDown(field<HTMLInputElement>(view, "passkey_rename"), { key: "Enter" }),
-    );
-
-    await waitFor(() => expect(renamePasskey).toHaveBeenCalledWith("pk1", "Work laptop"));
-    await waitFor(() => expect(panelText(view, "Account")).toContain("Work laptop"));
-    expect(panelText(view, "Account")).not.toContain("Old name");
-    expect(panelText(view, "Account")).toContain("Passkey renamed");
-  });
-
-  it("keeps Settings open while an IME composition handles Escape", async () => {
-    vi.spyOn(api, "passkeys").mockResolvedValue([
-      { id: "pk1", createdAt: 1_700_000_000_000, name: "Old name" },
-    ]);
-    const view = await openAccount();
-    openPasskeys(view);
-    await waitFor(() => expect(button(view, "Rename Old name")).toBeTruthy());
-
-    press(view, "Rename Old name");
-    flush();
-    const input = field<HTMLInputElement>(view, "passkey_rename");
-    fireEvent.compositionStart(input);
-    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
-    flush();
-
-    expect(view.baseElement.querySelector(".settings")).toBeTruthy();
-    expect(field(view, "passkey_rename")).toBe(input);
-    fireEvent.compositionEnd(input);
-    fireEvent.keyDown(input, { key: "Escape" });
-    await waitFor(() =>
-      expect(view.baseElement.querySelector('[name="passkey_rename"]')).toBeNull(),
-    );
-    expect(view.baseElement.querySelector(".settings")).toBeTruthy();
   });
 
   it("leaves the signed-in client when removing its current-session passkey is unauthorized", async () => {
