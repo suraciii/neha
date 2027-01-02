@@ -108,28 +108,6 @@ describe("feature flag helpers", () => {
     ]);
   });
 
-  it("registers localized copy for the interactive_widgets user lab", () => {
-    const matched = knownLabs(
-      [
-        {
-          key: "interactive_widgets",
-          scope: "user",
-          enabled: false,
-          base_enabled: false,
-          can_edit: true,
-          locked_off: false,
-          reason: "default",
-        },
-      ],
-      LAB_COPY,
-    );
-    expect(matched).toHaveLength(1);
-    expect(matched[0]?.copy).toEqual({
-      title: "settings.labs.interactiveWidgets.title",
-      description: "settings.labs.interactiveWidgets.description",
-    });
-  });
-
   it("derives the Labs section visibility from visible Labs, Desktop companion, and read errors", () => {
     const base = {
       labs: [] as LabFlagView[],

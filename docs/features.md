@@ -31,7 +31,6 @@ Neha ships the following personal experimental features (off by default):
 - `voice_realtime` — 1:1 real-time voice conversations in Chat (voice dictation and read-aloud stay always available).
 - `voice_live_talker` — native full-duplex Talker engine for a real-time voice conversation when an OpenAI Realtime or DashScope Qwen-Omni-Realtime Model is available; otherwise the conversation uses the existing cascade engine.
 - `local_app_control` — native desktop app inspection and control tools (`app_windows`, `app_observe`, `app_act`) on your paired Local Computer.
-- `interactive_widgets` — inline interactive HTML, SVG, and chart views inside Chat (previously created views stay readable when turned off).
 
 Neha ships the following Space experimental features (off by default):
 

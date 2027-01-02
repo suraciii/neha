@@ -115,6 +115,41 @@ describe("holdFocusIn", () => {
     }
   });
 
+  it("keeps a default-focusable iframe in the surface's Tab order", () => {
+    document.body.innerHTML = `
+      <div id="surface">
+        <button id="first">Close</button>
+        <iframe id="frame" title="Interactive view"></iframe>
+      </div>`;
+    const surface = document.getElementById("surface") as HTMLElement;
+    const first = document.getElementById("first") as HTMLButtonElement;
+    const frame = document.getElementById("frame") as HTMLIFrameElement;
+    const release = holdFocusIn({ panel: () => surface, fallback: () => first });
+    try {
+      first.focus();
+      // Forward Tab from the button reaches the iframe instead of wrapping.
+      const forward = new KeyboardEvent("keydown", { key: "Tab", cancelable: true });
+      document.dispatchEvent(forward);
+      expect(forward.defaultPrevented).toBe(false);
+      // Backward Tab from the first stop wraps to the iframe.
+      const backward = new KeyboardEvent("keydown", {
+        key: "Tab",
+        shiftKey: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(backward);
+      expect(backward.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(frame);
+      // Forward Tab from the last stop wraps back to the first button.
+      const wrap = new KeyboardEvent("keydown", { key: "Tab", cancelable: true });
+      document.dispatchEvent(wrap);
+      expect(wrap.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(first);
+    } finally {
+      release();
+    }
+  });
+
   it("resumes the surface underneath when the dialog above closes", () => {
     document.body.innerHTML = `
       <div class="dialog" id="surface"><button id="surface-first">First</button></div>

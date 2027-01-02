@@ -29,7 +29,7 @@ A Bot does more than write a paragraph. It can turn the result into an interface
 - **Cards**: metrics, comparisons, tabs, progress, and collapsible details; buttons can copy content, put a follow-up into the composer, open a link, or jump to the matching setting.
 - **Pages**: complete multi-section reports with version history; share them, export HTML or print/save as PDF, present them full screen, or dock them beside the Chat.
 - **Charts**: flowcharts and data charts drawn directly in Chats, Cards, or the Canvas.
-- **Interactive views**: with **Settings → Experimental features** enabled, Bots can also generate interactive charts and small tools inside the Chat.
+- **Interactive views**: Bots can also generate interactive charts and small tools inside the Chat.
 
 ![Neha desktop view with an inline headphone comparison Card alongside an interactive Amazon Headphone Picks Page](docs/assets/hero-desktop.webp)
 
@@ -59,7 +59,7 @@ Try: "Split the Q2 plan into Tasks and let the Research and Email Bots work in p
 
 ## Key capabilities
 
-- **Generative UI (GenUI)**: Cards, Pages, charts, and interactive views (experimental) turn results into interfaces you can see and click; Pages keep versions and can be shared and exported, while Card buttons can copy content, put a follow-up into the composer, or open links.
+- **Generative UI (GenUI)**: Cards, Pages, charts, and interactive views turn results into interfaces you can see and click; Pages keep versions and can be shared and exported, while Card buttons can copy content, put a follow-up into the composer, or open links.
 - **Real computers and live screen control**: Bots run commands, read and write files, and use browsers inside isolated Hosted Computers, on your Local Computer, or over SSH; Worker-backed Hosted Computers also offer desktop apps, and Bots can call coding agents such as Claude Code, Codex, or `pi`. You can [watch a Bot's screen live and take control where supported](docs/screen.md).
 - **Memory, Automations, and Approvals**: Bots keep Memory across conversations, run scheduled Automations and command watchers in the background, and pause for your [Approval](docs/approvals.md), Question, or Credential request when an action crosses a boundary (such as sending [email](docs/email.md)).
 - **Vault isolation**: Store logins, API keys, and personal details in the Space [Vault](docs/vault.md). Secrets are injected only into approved tool executions and scrubbed before any output reaches the model.

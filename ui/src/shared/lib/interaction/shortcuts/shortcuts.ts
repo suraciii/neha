@@ -171,11 +171,16 @@ export function openShortcutLayer(layer: ShortcutLayer): () => void {
  *
  * A reader covers its siblings on every level up to `.main`: the Page viewer
  * sits in the Chat pane, so the Computer panel beside that pane is covered
- * too. The Roster outside `.main` keeps the keyboard. Returns the cleanup that
- * restores the siblings.
+ * too. The Roster outside `.main` keeps the keyboard unless `boundary` names a
+ * wider edge, such as `document.body` for a dialog that covers the viewport.
+ * Returns the cleanup that restores the siblings.
  */
-export function coverSiblingsOf(root: Element | null | undefined): () => void {
-  const boundary =
+export function coverSiblingsOf(
+  root: Element | null | undefined,
+  boundary?: Element | null,
+): () => void {
+  const edge =
+    boundary ??
     root?.closest(".main") ??
     root?.parentElement?.closest("[data-focus-owner]") ??
     (typeof document !== "undefined" ? document.body : null);
@@ -188,7 +193,7 @@ export function coverSiblingsOf(root: Element | null | undefined): () => void {
       if (sibling === node || sibling.hasAttribute("inert")) continue;
       covered.push(sibling);
     }
-    if (parent === boundary) break;
+    if (parent === edge) break;
     node = parent;
   }
   for (const element of covered) element.setAttribute("inert", "");
