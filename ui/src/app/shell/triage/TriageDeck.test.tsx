@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import type { JSX } from "@solidjs/web";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -26,8 +27,10 @@ import {
   closeShortcutLayer,
   forgetShortcutLayers,
   openShortcutLayer,
+  registerModalLayer,
 } from "@/shared/lib/interaction";
 import { stubMatchMedia } from "@/test/browserEnv";
+import { QuestionCard } from "@/widgets/answer-cards";
 import BoardRequestsSheet from "../BoardRequestsSheet";
 
 const account: Account = {
@@ -106,7 +109,7 @@ function questionEntry(id = "q1", chat = "h2"): AttentionEntry {
   } as AttentionEntry;
 }
 
-function credentialEntry(): AttentionEntry {
+function credentialEntry(overrides: Partial<VaultRequest> = {}): AttentionEntry {
   const request: VaultRequest = {
     request: "v1",
     run: "r1",
@@ -118,6 +121,7 @@ function credentialEntry(): AttentionEntry {
     purpose: "Sign in to the site.",
     saved: false,
     declined: false,
+    ...overrides,
   };
   return {
     kind: "credential",
@@ -303,6 +307,9 @@ function renderDeck(
     notificationMuteCurrent?: (scope: NotificationScope) => boolean;
     waitingRequests?: number;
     waitingRequestsAuthoritative?: boolean;
+    waitingRequestsGeneration?: number;
+    waitingRequestsReconciled?: boolean;
+    onWaitingHandled?: (key: string) => void;
     suspended?: boolean;
     onTriageState?: (state: { remaining: number; currentHandled: boolean }) => void;
     commands?: Commands;
@@ -311,6 +318,7 @@ function renderDeck(
     onClose?: () => void;
     onOpenFullConversation?: (target: unknown) => void;
     onOpenOutcome?: (outcome: BoardTaskOutcome) => void;
+    background?: () => JSX.Element;
   } = {},
 ) {
   const onChanged = props.onChanged ?? vi.fn();
@@ -347,61 +355,67 @@ function renderDeck(
         }) as AttentionItem,
     );
   const view = render(() => (
-    <BoardRequestsSheet
-      entries={entries}
-      focusAttentionId={props.focusAttentionId}
-      outcomes={props.outcomes ?? []}
-      boards={
-        props.boards ?? [
-          {
-            board: "bd1",
-            owner: "u1",
-            name: "Launch Board",
-            claimants: ["b2"],
-            tags: [],
-            created: "2026-01-01T00:00:00.000Z",
-            standalone: true,
-            members: [
-              { member: { kind: "user", id: "u1" }, role: "manage" },
-              { member: { kind: "bot", id: "b2" }, added_by: "u1", role: "post" },
-            ],
-            archived: false,
-          } as never,
-        ]
-      }
-      attentionItems={attentionItems}
-      groups={props.groups ?? [{ id: "g1", name: "Launch", members: [] } as never]}
-      chats={
-        [
-          { id: "h1", bot: "b1" },
-          { id: "h2", bot: "b1" },
-        ] as never
-      }
-      users={[{ id: "u1", display_name: "Ada" } as never]}
-      bots={props.bots ?? [BOT, BUILDER]}
-      computers={props.computers ?? []}
-      computerUpdates={props.computerUpdates}
-      offline={props.offline === true}
-      notificationMuted={props.notificationMuted}
-      notificationMuteState={props.notificationMuteState}
-      notificationMuteCurrent={props.notificationMuteCurrent}
-      waitingRequests={props.waitingRequests}
-      waitingRequestsAuthoritative={props.waitingRequestsAuthoritative}
-      suspended={props.suspended}
-      onTriageState={props.onTriageState}
-      account={account}
-      commands={props.commands ?? makeCommands().commands}
-      summons={props.summons ?? []}
-      taskRequests={props.taskRequests ?? []}
-      targetSection={props.targetSection}
-      onTargetConsumed={props.onTargetConsumed}
-      onOpen={onOpen}
-      onOpenOutcome={onOpenOutcome}
-      onOpenFullConversation={props.onOpenFullConversation}
-      onChanged={onChanged}
-      onMarkSeen={onMarkSeen}
-      onClose={onClose}
-    />
+    <>
+      {props.background?.()}
+      <BoardRequestsSheet
+        entries={entries}
+        focusAttentionId={props.focusAttentionId}
+        outcomes={props.outcomes ?? []}
+        boards={
+          props.boards ?? [
+            {
+              board: "bd1",
+              owner: "u1",
+              name: "Launch Board",
+              claimants: ["b2"],
+              tags: [],
+              created: "2026-01-01T00:00:00.000Z",
+              standalone: true,
+              members: [
+                { member: { kind: "user", id: "u1" }, role: "manage" },
+                { member: { kind: "bot", id: "b2" }, added_by: "u1", role: "post" },
+              ],
+              archived: false,
+            } as never,
+          ]
+        }
+        attentionItems={attentionItems}
+        groups={props.groups ?? [{ id: "g1", name: "Launch", members: [] } as never]}
+        chats={
+          [
+            { id: "h1", bot: "b1" },
+            { id: "h2", bot: "b1" },
+          ] as never
+        }
+        users={[{ id: "u1", display_name: "Ada" } as never]}
+        bots={props.bots ?? [BOT, BUILDER]}
+        computers={props.computers ?? []}
+        computerUpdates={props.computerUpdates}
+        offline={props.offline === true}
+        notificationMuted={props.notificationMuted}
+        notificationMuteState={props.notificationMuteState}
+        notificationMuteCurrent={props.notificationMuteCurrent}
+        waitingRequests={props.waitingRequests}
+        waitingRequestsAuthoritative={props.waitingRequestsAuthoritative}
+        waitingRequestsGeneration={props.waitingRequestsGeneration}
+        waitingRequestsReconciled={props.waitingRequestsReconciled}
+        onWaitingHandled={props.onWaitingHandled}
+        suspended={props.suspended}
+        onTriageState={props.onTriageState}
+        account={account}
+        commands={props.commands ?? makeCommands().commands}
+        summons={props.summons ?? []}
+        taskRequests={props.taskRequests ?? []}
+        targetSection={props.targetSection}
+        onTargetConsumed={props.onTargetConsumed}
+        onOpen={onOpen}
+        onOpenOutcome={onOpenOutcome}
+        onOpenFullConversation={props.onOpenFullConversation}
+        onChanged={onChanged}
+        onMarkSeen={onMarkSeen}
+        onClose={onClose}
+      />
+    </>
   ));
   return { onChanged, onMarkSeen, onClose, onOpen, onOpenOutcome, view };
 }
@@ -3142,9 +3156,19 @@ describe("the triage deck", () => {
       '[data-triage-card="g-current"] textarea[name="question_answer"]',
     )!;
     expect(restored.value).toBe("Old group note");
+    expect(
+      within(document.querySelector<HTMLElement>('[data-triage-card="g-current"]')!).getByText(
+        t("chat.question.restoreHint"),
+      ),
+    ).toBeTruthy();
     flush(() => fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true }));
     expect(world.calls.filter((call) => call.name === "question_decide")).toHaveLength(0);
     flush(() => restored.focus());
+    expect(
+      within(document.querySelector<HTMLElement>('[data-triage-card="g-current"]')!).queryByText(
+        t("chat.question.restoreHint"),
+      ),
+    ).toBeNull();
     flush(() => fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true }));
     await waitFor(() =>
       expect(world.calls.filter((call) => call.name === "question_decide")).toHaveLength(1),
@@ -3717,5 +3741,579 @@ describe("the triage deck", () => {
     expect(document.activeElement).not.toBe(q1);
     expect(document.activeElement?.closest("[data-triage-deck]")).toBeNull();
     flush(() => releaseSecond());
+  });
+
+  for (const sameKey of [false, true]) {
+    it(`keeps a background chat question out of deck shortcuts and hands outer ARTICLE keys to the deck card (${sameKey ? "same key" : "different key"})`, async () => {
+      const entries = [questionEntry("g-current", "g1"), questionEntry("z-live", "h2")];
+      const world = makeCommands();
+      const backgroundDecide = vi.fn();
+      const bgEntry = questionEntry(sameKey ? "g-current" : "z-live", sameKey ? "g1" : "h2");
+      const bgQuestion = (bgEntry as Extract<AttentionEntry, { kind: "question" }>).question;
+      renderDeck({
+        entries,
+        commands: world.commands,
+        attentionItems: rawAttentionItems(entries, { g1: "group", h2: "chat" }),
+        waitingRequests: 2,
+        background: () => (
+          <div data-background-question>
+            <QuestionCard
+              question={bgQuestion}
+              text="Private text not sent"
+              viewer="u1"
+              actingName="Ada"
+              pending={false}
+              initialDraft={{ text: "Private text not sent" }}
+              onDecide={backgroundDecide}
+            />
+          </div>
+        ),
+      });
+      await waitFor(() =>
+        expect(document.querySelector('[data-triage-card="g-current"]')).toBeTruthy(),
+      );
+      const article = document.querySelector<HTMLElement>('[data-triage-card="g-current"]')!;
+      const background = document.querySelector<HTMLElement>(
+        "[data-background-question] [data-question]",
+      )!;
+      article.setAttribute("tabindex", "-1");
+      flush(() => article.focus());
+      flush(() => fireEvent.keyDown(article, { key: "?" }));
+      const help = await waitFor(() =>
+        screen.getByRole("dialog", { name: t("triage.keys.title") }),
+      );
+      const close = within(help).getByRole<HTMLButtonElement>("button", {
+        name: t("common.close"),
+      });
+      flush(() => close.focus());
+      flush(() => fireEvent.keyDown(close, { key: "b" }));
+      flush(() => fireEvent.keyDown(close, { key: "Enter", ctrlKey: true }));
+      expect(world.calls.filter((call) => call.name === "question_decide")).toHaveLength(0);
+      expect(backgroundDecide).not.toHaveBeenCalled();
+      expect(
+        within(article)
+          .getByRole("button", { name: /Production/ })
+          .getAttribute("aria-pressed"),
+      ).toBe("false");
+      expect(
+        background.querySelector<HTMLTextAreaElement>('textarea[name="question_answer"]')?.value,
+      ).toBe("Private text not sent");
+      flush(() => closeShortcutLayer());
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: t("triage.keys.title") })).toBeNull(),
+      );
+      flush(() => article.focus());
+      flush(() => fireEvent.keyDown(article, { key: "b" }));
+      expect(
+        within(article)
+          .getByRole("button", { name: /Production/ })
+          .getAttribute("aria-pressed"),
+      ).toBe("true");
+      expect(backgroundDecide).not.toHaveBeenCalled();
+      flush(() => fireEvent.keyDown(article, { key: "Enter", ctrlKey: true }));
+      await waitFor(() =>
+        expect(world.calls.filter((call) => call.name === "question_decide")).toHaveLength(1),
+      );
+      expect(world.calls.find((call) => call.name === "question_decide")?.args).toEqual({
+        question: "g-current",
+        decision: { kind: "answered", text: "Production", option: 1 },
+      });
+      expect(backgroundDecide).not.toHaveBeenCalled();
+
+      // An external modal blocks the deck and the background card alike.
+      let releaseModal = () => {};
+      flush(() => {
+        releaseModal = registerModalLayer();
+      });
+      flush(() => fireEvent.keyDown(article, { key: "Enter", ctrlKey: true }));
+      expect(world.calls.filter((call) => call.name === "question_decide")).toHaveLength(1);
+      expect(backgroundDecide).not.toHaveBeenCalled();
+      flush(() => releaseModal());
+
+      // A second shortcut layer covering triage blocks its card too.
+      let releaseSecond = () => {};
+      flush(() => {
+        releaseSecond = openShortcutLayer({ id: "second", close: () => {} });
+      });
+      flush(() => fireEvent.keyDown(article, { key: "Enter", ctrlKey: true }));
+      expect(world.calls.filter((call) => call.name === "question_decide")).toHaveLength(1);
+      flush(() => releaseSecond());
+    });
+  }
+
+  it("keeps a suspended deck card out of global shortcuts", async () => {
+    const entries = [questionEntry("q1", "h2")];
+    const world = makeCommands();
+    renderDeck({ entries, commands: world.commands, waitingRequests: 1, suspended: true });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    flush(() => fireEvent.keyDown(document.body, { key: "b" }));
+    flush(() => fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true }));
+    expect(world.calls.filter((call) => call.name === "question_decide")).toHaveLength(0);
+  });
+
+  it("keeps every approval edit across a temporary hide and restore before approving", async () => {
+    const [muted, setMuted] = createSignal(false);
+    const [waiting, setWaiting] = createSignal(2);
+    const [muteState, setMuteState] = createSignal<"unmuted" | "unknown">("unmuted");
+    const entries = [
+      questionEntry("g-current", "g1"),
+      approvalEntry({ outgoing_draft: outgoingDraft() }),
+    ];
+    const world = makeCommands();
+    render(() => (
+      <BoardRequestsSheet
+        entries={entries}
+        attentionItems={rawAttentionItems(entries, { g1: "group", h2: "chat" })}
+        outcomes={[]}
+        boards={[]}
+        groups={[{ id: "g1", name: "Launch", members: [] } as never]}
+        chats={[{ id: "h1", bot: "b1" } as never, { id: "h2", bot: "b1" } as never]}
+        account={account}
+        commands={world.commands}
+        notificationMuteState={(scope) =>
+          scope.kind === "group" && scope.group === "g1"
+            ? muted()
+              ? "muted"
+              : "unmuted"
+            : muteState()
+        }
+        notificationMuteCurrent={() => true}
+        waitingRequests={waiting()}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="g-current"]')).toBeTruthy(),
+    );
+    flush(() => {
+      setMuted(true);
+      setWaiting(1);
+    });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="a1"]')).toBeTruthy());
+    const to = () => document.querySelector<HTMLInputElement>('[name="outgoing_draft_to"]')!;
+    const subject = () =>
+      document.querySelector<HTMLInputElement>('[name="outgoing_draft_subject"]')!;
+    const body = () => document.querySelector<HTMLTextAreaElement>('[name="outgoing_draft_body"]')!;
+    flush(() => {
+      fireEvent.input(to(), { target: { value: "new@example.com" } });
+      fireEvent.input(subject(), { target: { value: "Weekly updateZ" } });
+      fireEvent.input(body(), { target: { value: "Hello from the deck.Z" } });
+    });
+    for (const value of [
+      "new@example.com.",
+      "new@example.com.n",
+      "new@example.com.ne",
+      "new@example.com.net",
+    ]) {
+      flush(() => fireEvent.input(to(), { target: { value } }));
+    }
+    expect(to().value).toBe("new@example.com.net");
+
+    flush(() => setMuteState("unknown"));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="a1"]')).toBeNull());
+    flush(() => setMuteState("unmuted"));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="a1"]')).toBeTruthy());
+    expect(to().value).toBe("new@example.com.net");
+    expect(subject().value).toBe("Weekly updateZ");
+    expect(body().value).toBe("Hello from the deck.Z");
+    flush(() =>
+      fireEvent.click(within(deckDialog()).getByRole("button", { name: t("outgoingDraft.send") })),
+    );
+    await waitFor(() =>
+      expect(world.calls.filter((call) => call.name === "approval_decide")).toHaveLength(1),
+    );
+    expect(world.calls.find((call) => call.name === "approval_decide")?.args).toEqual({
+      approval: "a1",
+      allow: true,
+      lasting: false,
+      outgoing_draft: {
+        to: "new@example.com.net",
+        subject: "Weekly updateZ",
+        body: "Hello from the deck.Z",
+      },
+    });
+  });
+
+  it("shows and approves the original draft when the approval capability turns read-only", async () => {
+    const [revision, setRevision] = createSignal(0);
+    const [editable, setEditable] = createSignal(true);
+    const world = makeCommands();
+    const commands = {
+      ...world.commands,
+      connectionRevision: () => revision(),
+      supportsOutgoingDraftEdits: () => editable(),
+    } as Commands;
+    renderDeck({
+      entries: [approvalEntry({ outgoing_draft: outgoingDraft() })],
+      commands,
+    });
+    await waitFor(() => expect(document.querySelector('[name="outgoing_draft_to"]')).toBeTruthy());
+    flush(() => {
+      fireEvent.input(document.querySelector<HTMLInputElement>('[name="outgoing_draft_to"]')!, {
+        target: { value: "new@example.com" },
+      });
+      fireEvent.input(
+        document.querySelector<HTMLInputElement>('[name="outgoing_draft_subject"]')!,
+        { target: { value: "New subject" } },
+      );
+    });
+    flush(() => {
+      setEditable(false);
+      setRevision((value) => value + 1);
+    });
+    expect(document.querySelector<HTMLInputElement>('[name="outgoing_draft_to"]')?.value).toBe(
+      "ada@example.com",
+    );
+    expect(document.querySelector<HTMLInputElement>('[name="outgoing_draft_subject"]')?.value).toBe(
+      "Weekly update",
+    );
+    flush(() =>
+      fireEvent.click(within(deckDialog()).getByRole("button", { name: t("outgoingDraft.send") })),
+    );
+    await waitFor(() =>
+      expect(world.calls.find((call) => call.name === "approval_decide")?.args).toEqual({
+        approval: "a1",
+        allow: true,
+        lasting: false,
+      }),
+    );
+  });
+
+  it("deducts local successes from the explicit total while keeping unhydrated counts and new lists", async () => {
+    const [entries, setEntries] = createSignal([
+      questionEntry("q1", "h2"),
+      questionEntry("q2", "h2"),
+    ]);
+    const [waiting, setWaiting] = createSignal(2);
+    const [generation, setGeneration] = createSignal(1);
+    const reports: Array<{ remaining: number; currentHandled: boolean }> = [];
+    const handled: string[] = [];
+    const world = makeCommands();
+    render(() => (
+      <BoardRequestsSheet
+        entries={entries()}
+        attentionItems={rawAttentionItems(entries())}
+        outcomes={[]}
+        boards={[]}
+        groups={[]}
+        chats={[{ id: "h2", bot: "b1" } as never]}
+        account={account}
+        commands={world.commands}
+        notificationMuteCurrent={() => true}
+        waitingRequests={waiting()}
+        waitingRequestsAuthoritative={true}
+        waitingRequestsGeneration={generation()}
+        onWaitingHandled={(key) => handled.push(key)}
+        onTriageState={(state) => reports.push(state)}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() =>
+      expect(reports[reports.length - 1]).toEqual({ remaining: 2, currentHandled: false }),
+    );
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        within(document.querySelector<HTMLElement>('[data-triage-card="q1"]')!).getByRole(
+          "button",
+          { name: /Staging/ },
+        ),
+      ),
+    );
+    await waitFor(() =>
+      expect(world.calls.filter((call) => call.name === "question_decide")).toHaveLength(1),
+    );
+    await waitFor(() => expect(handled).toEqual(["q1"]));
+    // Component host still passes the old explicit total: the local success is
+    // deducted even before the host reconciles.
+    await waitFor(() =>
+      expect(reports[reports.length - 1]).toEqual({ remaining: 1, currentHandled: false }),
+    );
+    // A newer explicit total with different members takes over without double
+    // deducting the old local success.
+    flush(() => {
+      setEntries([questionEntry("q2", "h2"), questionEntry("q3", "h2")]);
+      setWaiting(2);
+      setGeneration(2);
+    });
+    await waitFor(() =>
+      expect(reports[reports.length - 1]).toEqual({ remaining: 2, currentHandled: false }),
+    );
+
+    cleanup();
+    document.body.replaceChildren();
+    forgetShortcutLayers();
+    // One hydrated card against an explicit total of four keeps the
+    // unhydrated three; clearing the local list with an explicit two keeps two.
+    const [oneEntries, setOneEntries] = createSignal([questionEntry("z", "h2")]);
+    const [oneWaiting, setOneWaiting] = createSignal(4);
+    const oneReports: Array<{ remaining: number; currentHandled: boolean }> = [];
+    render(() => (
+      <BoardRequestsSheet
+        entries={oneEntries()}
+        attentionItems={rawAttentionItems(oneEntries())}
+        outcomes={[]}
+        boards={[]}
+        groups={[]}
+        chats={[{ id: "h2", bot: "b1" } as never]}
+        account={account}
+        commands={world.commands}
+        notificationMuteCurrent={() => true}
+        waitingRequests={oneWaiting()}
+        waitingRequestsAuthoritative={true}
+        waitingRequestsGeneration={1}
+        onTriageState={(state) => oneReports.push(state)}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() =>
+      expect(oneReports[oneReports.length - 1]).toEqual({
+        remaining: 4,
+        currentHandled: false,
+      }),
+    );
+    flush(() => {
+      setOneEntries([questionEntry("z", "h2")]);
+    });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        within(document.querySelector<HTMLElement>('[data-triage-card="z"]')!).getByRole("button", {
+          name: /Staging/,
+        }),
+      ),
+    );
+    await waitFor(() => expect(oneReports[oneReports.length - 1]?.remaining).toBe(3));
+    flush(() => {
+      setOneEntries([]);
+      setOneWaiting(2);
+    });
+    await waitFor(() =>
+      expect(oneReports[oneReports.length - 1]).toEqual({
+        remaining: 2,
+        currentHandled: false,
+      }),
+    );
+  });
+
+  it("keeps an open credential dialog, focus, and typed draft across a temporary unknown hide, then scrubs on confirmed loss", async () => {
+    const [entries, setEntries] = createSignal([credentialEntry()]);
+    const [muteState, setMuteState] = createSignal<"unmuted" | "unknown" | "muted">("unmuted");
+    const world = makeCommands();
+    render(() => (
+      <BoardRequestsSheet
+        entries={entries()}
+        outcomes={[]}
+        boards={[]}
+        chats={[{ id: "h1", bot: "b1" } as never]}
+        account={account}
+        commands={world.commands}
+        notificationMuteState={() => muteState()}
+        notificationMuteCurrent={() => true}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="v1"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        within(deckDialog()).getByRole("button", {
+          name: t("chat.credential.openFor", { label: "Site login" }),
+        }),
+      ),
+    );
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Site login" }));
+    const secret = dialog.querySelector<HTMLInputElement>('input[name="vault_value"]')!;
+    flush(() => secret.focus());
+    flush(() => fireEvent.input(secret, { target: { value: "123456789" } }));
+    expect(secret.value).toBe("123456789");
+
+    flush(() => setMuteState("unknown"));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="v1"]')).toBeNull());
+    expect(screen.getByRole("dialog", { name: "Site login" })).toBe(dialog);
+    expect(secret.value).toBe("123456789");
+    expect(document.activeElement).toBe(secret);
+    expect(
+      within(dialog).getByRole<HTMLButtonElement>("button", {
+        name: t("chat.credential.saveAndProvide"),
+      }).disabled,
+    ).toBe(true);
+    expect(document.body.textContent).toContain(t("chat.credential.paused"));
+    expect(world.calls.filter((call) => call.name === "vault_submit")).toHaveLength(0);
+
+    flush(() => setMuteState("unmuted"));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="v1"]')).toBeTruthy());
+    expect(screen.getByRole("dialog", { name: "Site login" })).toBe(dialog);
+    expect(secret.value).toBe("123456789");
+    expect(document.activeElement).toBe(secret);
+    expect(
+      within(dialog).getByRole<HTMLButtonElement>("button", {
+        name: t("chat.credential.saveAndProvide"),
+      }).disabled,
+    ).toBe(false);
+
+    flush(() => setMuteState("muted"));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Site login" })).toBeNull());
+    expect(document.body.textContent).not.toContain("123456789");
+    expect(document.body.textContent).toContain(t("chat.credential.invalidated"));
+    expect(world.calls.filter((call) => call.name === "vault_submit")).toHaveLength(0);
+    void setEntries;
+  });
+
+  it("keeps the phone directory open when the settling card itself is chosen during the receipt", async () => {
+    stubMatchMedia({ width: 390, theme: "light" });
+    const entries = [questionEntry("g", "h2"), questionEntry("z", "h2"), questionEntry("zz", "h2")];
+    const world = makeCommands();
+    renderDeck({ entries, commands: world.commands, waitingRequests: 3 });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="g"]')).toBeTruthy());
+    flush(() => fireEvent.keyDown(document.body, { key: "j" }));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        within(document.querySelector<HTMLElement>('[data-triage-card="z"]')!).getByRole("button", {
+          name: /Staging/,
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(world.calls.filter((call) => call.name === "question_decide")).toHaveLength(1),
+    );
+    // Record a valid manual target during the receipt, then reopen the
+    // directory and click the settling card itself.
+    flush(() => fireEvent.click(screen.getByRole("button", { name: /Queue/ })));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-queue-item="g"]')).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(document.querySelector<HTMLButtonElement>('[data-triage-queue-item="g"]')!),
+    );
+    await waitFor(() => expect(document.querySelector('[data-triage-queue-item="g"]')).toBeNull());
+    flush(() => fireEvent.click(screen.getByRole("button", { name: /Queue/ })));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-queue-item="z"]')).toBeTruthy(),
+    );
+    expect(screen.getAllByRole("dialog")).toHaveLength(2);
+    flush(() =>
+      fireEvent.click(document.querySelector<HTMLButtonElement>('[data-triage-queue-item="z"]')!),
+    );
+    expect(screen.getAllByRole("dialog")).toHaveLength(2);
+    expect(document.querySelector('[data-triage-queue-item="z"]')).toBeTruthy();
+    expect(world.calls.filter((call) => call.name === "question_decide")).toHaveLength(1);
+    await waitFor(() => expect(document.querySelector('[data-triage-card="g"]')).toBeTruthy());
+    expect(world.calls.filter((call) => call.name === "question_decide")).toHaveLength(1);
+  });
+
+  it("keeps the original card across unmute when j/k has no neighbour to move to", async () => {
+    const [muted, setMuted] = createSignal(false);
+    const [waiting, setWaiting] = createSignal(2);
+    const entries = [questionEntry("g-current", "g1"), questionEntry("z-live", "h2")];
+    const world = makeCommands();
+    render(() => (
+      <BoardRequestsSheet
+        entries={entries}
+        attentionItems={rawAttentionItems(entries, { g1: "group", h2: "chat" })}
+        outcomes={[]}
+        boards={[]}
+        groups={[{ id: "g1", name: "Launch", members: [] } as never]}
+        chats={[{ id: "h2", bot: "b1" } as never]}
+        account={account}
+        commands={world.commands}
+        notificationMuteState={(scope) =>
+          scope.kind === "group" && scope.group === "g1"
+            ? muted()
+              ? "muted"
+              : "unmuted"
+            : "unmuted"
+        }
+        notificationMuteCurrent={() => true}
+        waitingRequests={waiting()}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="g-current"]')).toBeTruthy(),
+    );
+    flush(() => {
+      setMuted(true);
+      setWaiting(1);
+    });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z-live"]')).toBeTruthy());
+    flush(() => fireEvent.keyDown(document.body, { key: "j" }));
+    flush(() => fireEvent.keyDown(document.body, { key: "k" }));
+    expect(document.querySelector('[data-triage-card="z-live"]')).toBeTruthy();
+    flush(() => {
+      setMuted(false);
+      setWaiting(2);
+    });
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="g-current"]')).toBeTruthy(),
+    );
+    expect(deckDialog().textContent).toContain("1 / 2");
+  });
+
+  it("drops a task-key draft when the task leaves the queue and returns", async () => {
+    const [summons, setSummons] = createSignal([
+      summonItem({ summon: "s1", conversation: "h2", conversation_kind: "chat", reason: "First" }),
+    ]);
+    const world = makeCommands();
+    render(() => (
+      <BoardRequestsSheet
+        entries={[]}
+        summons={summons()}
+        outcomes={[]}
+        boards={[]}
+        groups={[]}
+        chats={[{ id: "h2", bot: "b1" } as never]}
+        account={account}
+        commands={world.commands}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="summon:s1"]')).toBeTruthy(),
+    );
+    const reply = document.querySelector<HTMLTextAreaElement>(
+      '[data-triage-card="summon:s1"] textarea[name="triage_reply"]',
+    )!;
+    flush(() => fireEvent.input(reply, { target: { value: "Old task reply" } }));
+    flush(() => setSummons([]));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="summon:s1"]')).toBeNull(),
+    );
+    flush(() =>
+      setSummons([
+        summonItem({
+          summon: "s1",
+          conversation: "h2",
+          conversation_kind: "chat",
+          reason: "Second",
+        }),
+      ]),
+    );
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="summon:s1"]')).toBeTruthy(),
+    );
+    expect(
+      document.querySelector<HTMLTextAreaElement>(
+        '[data-triage-card="summon:s1"] textarea[name="triage_reply"]',
+      )?.value,
+    ).toBe("");
   });
 });

@@ -52,6 +52,8 @@ interface ViewOptions {
   waitDirect?: boolean;
   initialDraft?: Partial<QuestionDraft>;
   onTakeOver?: () => void;
+  inactive?: boolean;
+  shortcutsEnabled?: () => boolean;
 }
 
 const multiInput: RawQuestionInput = {
@@ -94,6 +96,8 @@ function view(overrides: QuestionOverrides = {}, options: ViewOptions = {}) {
       waitDirect={options.waitDirect}
       initialDraft={options.initialDraft}
       onTakeOver={options.onTakeOver}
+      inactive={options.inactive}
+      shortcutsEnabled={options.shortcutsEnabled}
       onDraftChange={onDraftChange}
       onDecide={decide}
     />
@@ -779,6 +783,20 @@ describe("QuestionCard short form", () => {
 });
 
 describe("QuestionCard keyboard", () => {
+  it("blocks shortcuts when the host disables them even with no overlay", () => {
+    const [enabled, setEnabled] = createSignal(false);
+    const screen = view({}, { shortcutsEnabled: () => enabled() });
+    pressKey("b");
+    expect(button(screen, "Production").getAttribute("aria-pressed")).toBe("false");
+    pressKey("Enter", { ctrlKey: true });
+    expect(screen.decide).not.toHaveBeenCalled();
+    flush(() => setEnabled(true));
+    pressKey("b");
+    expect(button(screen, "Production").getAttribute("aria-pressed")).toBe("true");
+    pressKey("Enter", { ctrlKey: true });
+    expect(screen.decide).toHaveBeenCalledTimes(1);
+  });
+
   it("chooses single options with A–F and submits with Cmd/Ctrl+Enter", () => {
     const screen = view();
     pressKey("b");
@@ -813,6 +831,8 @@ describe("QuestionCard keyboard", () => {
     expect(button(screen, "Production").getAttribute("aria-pressed")).toBe("true");
     expect(button(screen, "Send").disabled).toBe(false);
     pressKey("Enter", { ctrlKey: true });
+    expect(screen.decide).toHaveBeenCalledTimes(1);
+    expect(screen.decide.mock.calls[0]?.[0].question).toBe("q1");
     expect(decisionOf(screen)).toEqual({ kind: "answered", text: "Production", option: 1 });
 
     cleanup();
@@ -825,6 +845,8 @@ describe("QuestionCard keyboard", () => {
     expect(noteTakeOver).toHaveBeenCalledTimes(1);
     expect(button(noteScreen, "Send").disabled).toBe(false);
     flush(() => fireEvent.click(button(noteScreen, "Send")));
+    expect(noteScreen.decide).toHaveBeenCalledTimes(1);
+    expect(noteScreen.decide.mock.calls[0]?.[0].question).toBe("q1");
     expect(decisionOf(noteScreen)).toEqual({ kind: "answered", text: "Old note" });
   });
 

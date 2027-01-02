@@ -1679,10 +1679,13 @@ const app = {
   "chat.credential.grant.persistent.hint":
     "{name} can use this entry from now on, until you revoke it in the Vault. Its value never enters the Chat.",
   "chat.credential.granted": "Granted",
+  "chat.credential.invalidated":
+    "This request is no longer available. The unsent entry was cleared.",
   "chat.credential.hostMismatch":
     "This request also names {host}. Make sure the address is the one you expect.",
   "chat.credential.open": "Open",
   "chat.credential.openFor": "Open {label}",
+  "chat.credential.paused": "Paused until this request is confirmed again.",
   "chat.credential.provideOnce": "Provide once",
   "chat.credential.provided": "Provided",
   "chat.credential.replace":
@@ -2011,6 +2014,8 @@ const app = {
   "chat.question.options": "Choices",
   "chat.question.partialHint": "You can answer just some of these.",
   "chat.question.remaining": "Expires in {minutes} min",
+  "chat.question.restoreHint":
+    "Choose or focus this card to confirm the restored draft before sending.",
   "chat.question.send": "Send",
   "chat.question.skip": "Skip",
   "chat.question.skipped": "Skipped",

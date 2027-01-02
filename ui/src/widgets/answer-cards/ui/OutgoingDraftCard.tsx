@@ -70,22 +70,53 @@ export interface OutgoingDraftCardProps {
 // fields read-only and sends the original draft. Once answered, the card
 // freezes on the final values and can only be copied.
 export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
-  const initial = untrack(() => props.initialValues);
-  const [to, setTo] = createSignal(untrack(() => initial?.to ?? props.draft.values.to));
-  const [subject, setSubject] = createSignal(
-    untrack(() => initial?.subject ?? props.draft.values.subject ?? ""),
-  );
-  const [body, setBody] = createSignal(untrack(() => initial?.body ?? props.draft.values.body));
+  const mapped = (field: "to" | "subject" | "body") =>
+    outgoingDraftMapsField(props.draft.binding, field);
+  const seededValues = (
+    draft: OutgoingDraft,
+    initial: Partial<OutgoingDraftValues> | undefined,
+  ): { to: string; subject: string; body: string } => {
+    const mapsTo = outgoingDraftMapsField(draft.binding, "to");
+    const mapsSubject = outgoingDraftMapsField(draft.binding, "subject");
+    const mapsBody = outgoingDraftMapsField(draft.binding, "body");
+    return {
+      to: mapsTo && initial?.to !== undefined ? initial.to : draft.values.to,
+      subject:
+        mapsSubject && initial?.subject !== undefined
+          ? initial.subject
+          : (draft.values.subject ?? ""),
+      body: mapsBody && initial?.body !== undefined ? initial.body : draft.values.body,
+    };
+  };
+  const initial = untrack(() => seededValues(props.draft, props.initialValues));
+  const [to, setTo] = createSignal(initial.to);
+  const [subject, setSubject] = createSignal(initial.subject);
+  const [body, setBody] = createSignal(initial.body);
+  // Synchronous shadow values: SolidJS 2.0 defers signal commits across one
+  // task, so the draft cache and a following field event in the same task must
+  // read the value this event just produced, never the previous signal value.
+  let localTo = initial.to;
+  let localSubject = initial.subject;
+  let localBody = initial.body;
 
   let shownCard = untrack(() => props.cardKey);
   createEffect(
-    () => ({ key: props.cardKey, values: props.draft.values }),
+    () => ({
+      key: props.cardKey,
+      values: props.draft.values,
+      draft: props.draft,
+      initial: props.initialValues,
+    }),
     (next) => {
       if (next.key === undefined || next.key === shownCard) return;
       shownCard = next.key;
-      setTo(next.values.to);
-      setSubject(next.values.subject ?? "");
-      setBody(next.values.body);
+      const seeded = seededValues({ ...next.draft, values: next.values }, next.initial);
+      localTo = seeded.to;
+      localSubject = seeded.subject;
+      localBody = seeded.body;
+      setTo(localTo);
+      setSubject(localSubject);
+      setBody(localBody);
     },
   );
 
@@ -110,29 +141,62 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
   };
 
   const finalValues = () => props.decidedValues ?? props.draft.values;
-  const shownTo = () => (frozen() ? finalValues().to : to());
-  const shownSubject = () => (frozen() ? (finalValues().subject ?? "") : subject());
-  const shownBody = () => (frozen() ? finalValues().body : body());
-  const mapped = (field: "to" | "subject" | "body") =>
-    outgoingDraftMapsField(props.draft.binding, field);
-
-  const currentValues = (): OutgoingDraftValues => ({
+  const originalValues = (): OutgoingDraftValues => ({
+    to: props.draft.values.to,
+    subject: mapped("subject") ? (props.draft.values.subject ?? "") : undefined,
+    body: props.draft.values.body,
+  });
+  const localValues = (): OutgoingDraftValues => ({
     to: mapped("to") ? to() : props.draft.values.to,
     subject: mapped("subject") ? subject() : undefined,
     body: mapped("body") ? body() : "",
   });
-  const edited = () => {
-    props.onTakeOver?.();
-    props.onDraftChange?.(currentValues());
+  const latestLocalValues = (): OutgoingDraftValues => ({
+    to: mapped("to") ? localTo : props.draft.values.to,
+    subject: mapped("subject") ? localSubject : undefined,
+    body: mapped("body") ? localBody : "",
+  });
+  // What the card shows and sends. When the Space no longer accepts edits
+  // (older capability or a read-only role change) the original draft is shown
+  // and sent instead of leaving an unsubmitted edit looking like the payload.
+  const displayedValues = (): OutgoingDraftValues => {
+    if (frozen()) return finalValues();
+    if (!editableNow()) return originalValues();
+    return localValues();
   };
-  const validation = () => validateOutgoingDraft(currentValues(), props.draft.kind);
+  const latestDisplayedValues = (): OutgoingDraftValues => {
+    if (frozen()) return finalValues();
+    if (!editableNow()) return originalValues();
+    return latestLocalValues();
+  };
+  const shownTo = () => displayedValues().to;
+  const shownSubject = () => displayedValues().subject ?? "";
+  const shownBody = () => displayedValues().body;
+  const commitEdit = (change: Partial<Pick<OutgoingDraftValues, "to" | "subject" | "body">>) => {
+    if (change.to !== undefined) {
+      localTo = change.to;
+      setTo(change.to);
+    }
+    if (change.subject !== undefined) {
+      localSubject = change.subject;
+      setSubject(change.subject);
+    }
+    if (change.body !== undefined) {
+      localBody = change.body;
+      setBody(change.body);
+    }
+    const next = latestLocalValues();
+    props.onTakeOver?.();
+    props.onDraftChange?.(next);
+  };
+  const validation = () => validateOutgoingDraft(displayedValues(), props.draft.kind);
   const errorText = (error: keyof typeof OUTGOING_DRAFT_ERROR_KEYS | null) =>
     editableNow() && error !== null && error !== undefined
       ? t(OUTGOING_DRAFT_ERROR_KEYS[error])
       : undefined;
 
   const copyValues = (): OutgoingDraftValues =>
-    frozen() ? finalValues() : normalizeOutgoingDraftValues(currentValues());
+    frozen() ? finalValues() : normalizeOutgoingDraftValues(latestDisplayedValues());
   const copyText = () => outgoingDraftCopyText(copyValues());
 
   const headline = () =>
@@ -168,8 +232,16 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
 
   const offline = () => props.offline === true;
   const send = () => {
-    if (frozen() || !canAnswerNow() || props.pending || offline() || !validation().valid) return;
-    props.onSend?.(normalizeOutgoingDraftValues(currentValues()));
+    const values = latestDisplayedValues();
+    if (
+      frozen() ||
+      !canAnswerNow() ||
+      props.pending ||
+      offline() ||
+      !validateOutgoingDraft(values, props.draft.kind).valid
+    )
+      return;
+    props.onSend?.(normalizeOutgoingDraftValues(values));
   };
   const decline = () => {
     if (frozen() || !canAnswerNow() || props.pending || offline()) return;
@@ -248,8 +320,7 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
                 : "outgoingDraft.to.placeholder.other",
             )}
             onInput={(event) => {
-              setTo(event.currentTarget.value);
-              edited();
+              commitEdit({ to: event.currentTarget.value });
             }}
           />
         </Field>
@@ -264,8 +335,7 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
               disabled={props.pending === true && editableNow()}
               placeholder={t("outgoingDraft.subject.placeholder")}
               onInput={(event) => {
-                setSubject(event.currentTarget.value);
-                edited();
+                commitEdit({ subject: event.currentTarget.value });
               }}
             />
           </Field>
@@ -281,8 +351,7 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
               disabled={props.pending === true && editableNow()}
               placeholder={t("outgoingDraft.body.placeholder")}
               onInput={(event) => {
-                setBody(event.currentTarget.value);
-                edited();
+                commitEdit({ body: event.currentTarget.value });
               }}
             />
           </Field>

@@ -148,6 +148,11 @@ export interface ConversationSliceProps {
   onReplyDraftChange?: (itemKey: string, text: string) => void;
   outgoingDraft?: (itemKey: string) => Partial<OutgoingDraftValues> | undefined;
   onOutgoingDraftChange?: (itemKey: string, values: OutgoingDraftValues) => void;
+  onOpenCredential?: (
+    item: TriageItem,
+    request: VaultRequest,
+    trigger: HTMLButtonElement | undefined,
+  ) => void;
   shortcutsEnabled?: () => boolean;
   onTakeOver?: () => void;
   actions: TriageConversationActions;
@@ -1077,6 +1082,11 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                 pending={props.pending === true}
                 offline={props.offline === true}
                 showInlineDecline
+                onOpen={
+                  props.onOpenCredential === undefined
+                    ? undefined
+                    : (trigger) => props.onOpenCredential?.(props.item, request(), trigger)
+                }
                 onTakeOver={props.onTakeOver}
                 onSave={(card, submission) => {
                   const source = props.item.entry;

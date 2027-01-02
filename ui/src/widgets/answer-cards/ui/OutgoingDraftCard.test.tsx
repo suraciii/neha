@@ -463,4 +463,115 @@ describe("ApprovalCard outgoing draft integration", () => {
       [...view.container.querySelectorAll(".approval__actions button")].map((b) => b.textContent),
     ).toEqual(["Allow once", "Deny"]);
   });
+
+  it("caches every edit synchronously with the mapped values across replace, paste, clear, and the last character", () => {
+    const changes: OutgoingDraftValues[] = [];
+    const onTakeOver = vi.fn();
+    const view = render(() => (
+      <OutgoingDraftCard
+        draft={draft()}
+        initialValues={{ to: "old@example.com" }}
+        onTakeOver={onTakeOver}
+        onDraftChange={(values) => changes.push(values)}
+        onSend={() => undefined}
+        onDecline={() => undefined}
+      />
+    ));
+    const to = field(view.container, "outgoing_draft_to");
+    const subject = field(view.container, "outgoing_draft_subject");
+    const body = field(view.container, "outgoing_draft_body");
+    expect(to.value).toBe("old@example.com");
+
+    solidFlush(() => {
+      fireEvent.input(to, { target: { value: "new@example.com" } });
+      fireEvent.input(subject, { target: { value: "Pasted subject" } });
+      fireEvent.input(body, { target: { value: "First" } });
+    });
+    expect(changes[changes.length - 1]).toEqual({
+      to: "new@example.com",
+      subject: "Pasted subject",
+      body: "First",
+    });
+
+    solidFlush(() => {
+      fireEvent.input(to, { target: { value: "new@example.com.net" } });
+      fireEvent.input(subject, { target: { value: "Pasted subjectZ" } });
+      fireEvent.input(body, { target: { value: "FirstZ" } });
+    });
+    expect(changes[changes.length - 1]).toEqual({
+      to: "new@example.com.net",
+      subject: "Pasted subjectZ",
+      body: "FirstZ",
+    });
+
+    solidFlush(() => {
+      fireEvent.input(to, { target: { value: "" } });
+      fireEvent.input(body, { target: { value: "" } });
+    });
+    expect(changes[changes.length - 1]).toEqual({
+      to: "",
+      subject: "Pasted subjectZ",
+      body: "",
+    });
+    expect(onTakeOver).toHaveBeenCalledTimes(8);
+  });
+
+  it("shows and sends the original draft when the editing capability turns read-only", () => {
+    const [editable, setEditable] = createSignal(true);
+    const onSent = vi.fn<(values: OutgoingDraftValues) => void>();
+    const view = render(() => (
+      <OutgoingDraftCard
+        draft={draft()}
+        editable={editable()}
+        onSend={onSent}
+        onDecline={() => undefined}
+      />
+    ));
+    solidFlush(() => {
+      fireEvent.input(field(view.container, "outgoing_draft_to"), {
+        target: { value: "new@example.com" },
+      });
+      fireEvent.input(field(view.container, "outgoing_draft_subject"), {
+        target: { value: "New subject" },
+      });
+      fireEvent.input(field(view.container, "outgoing_draft_body"), {
+        target: { value: "New body" },
+      });
+    });
+    expect(field(view.container, "outgoing_draft_to").value).toBe("new@example.com");
+
+    solidFlush(() => setEditable(false));
+    expect(field(view.container, "outgoing_draft_to").value).toBe("ada@example.com");
+    expect(field(view.container, "outgoing_draft_subject").value).toBe("Weekly update");
+    expect(field(view.container, "outgoing_draft_body").value).toBe("Hello from Neha.");
+    expect(field(view.container, "outgoing_draft_to").readOnly).toBe(true);
+    solidFlush(() => fireEvent.click(button(view.container, "Send")));
+    expect(onSent).toHaveBeenCalledWith({
+      to: "ada@example.com",
+      subject: "Weekly update",
+      body: "Hello from Neha.",
+    });
+  });
+
+  it("drops an initial value the current binding does not map", () => {
+    const onSent = vi.fn<(values: OutgoingDraftValues) => void>();
+    const view = render(() => (
+      <OutgoingDraftCard
+        draft={draft({
+          source: "chat",
+          kind: "message",
+          values: { to: "general", body: "Original." },
+          binding: { flags: { to: "--to", body: "--body" } },
+        })}
+        initialValues={{ to: "restored", subject: "unmapped", body: "Restored body." }}
+        onSend={onSent}
+        onDecline={() => undefined}
+      />
+    ));
+    expect(field(view.container, "outgoing_draft_to").value).toBe("restored");
+    expect(field(view.container, "outgoing_draft_body").value).toBe("Restored body.");
+    expect(view.container.querySelector('input[name="outgoing_draft_subject"]')).toBeNull();
+    solidFlush(() => fireEvent.click(button(view.container, "Send")));
+    expect(onSent).toHaveBeenCalledWith({ to: "restored", body: "Restored body." });
+  });
 });

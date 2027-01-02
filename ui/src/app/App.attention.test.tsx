@@ -18,7 +18,7 @@ import type {
 } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { CURSOR_KEY } from "@/shared/lib/browser";
-import { modalStackDepth } from "@/shared/lib/interaction";
+import { closeShortcutLayer, modalStackDepth } from "@/shared/lib/interaction";
 import {
   appCard,
   appHtml,
@@ -119,6 +119,27 @@ function question(id: string, chat: string, text = "Which environment?"): Questi
     closed: false,
     seq: "1",
   };
+}
+
+function pushMainQuestion(id: string, chat = "h1", text = "Live question"): QuestionView {
+  const known = question(id, chat, text);
+  space.questions.push(known);
+  space.messages.push({
+    id: `m-${id}`,
+    chat,
+    author: { kind: "bot", id: "b1" },
+    acting: "u1",
+    text,
+    at: "2026-01-01T00:00:00.000Z",
+    seq: "99",
+    run: known.run,
+    file: null,
+    card: { kind: "question", input: known.input, question: known.question },
+  } as never);
+  space.runs[known.run] = { status: "waiting" };
+  space.statuses[chat] = "waiting";
+  space.activeRuns[chat] = known.run;
+  return known;
 }
 
 function outcome(overrides: Partial<BoardTaskOutcome> = {}): BoardTaskOutcome {
@@ -3955,7 +3976,7 @@ describe("App triage coordination", () => {
       await drain();
       await drain();
       expect(returnBar(view)?.textContent).toContain("Back to triage (1 left)");
-      expect(view.baseElement.querySelector("[data-attention-inbox]")?.textContent).toContain("1");
+      expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("1");
 
       releaseMutes();
       await waitFor(() =>
@@ -4539,7 +4560,7 @@ describe("App triage coordination", () => {
     await drain();
     expect(returnBar(view)?.textContent).toContain("Back to triage (1 left)");
     expect(returnBar(view)?.textContent).not.toContain("2 left");
-    expect(view.baseElement.querySelector("[data-attention-inbox]")?.textContent).toContain("1");
+    expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("1");
 
     // A refused table and an unrelated calibration do not bring the older
     // trusted count back.
@@ -4703,4 +4724,203 @@ describe("App triage coordination", () => {
       );
     });
   }
+
+  it("keeps a background main-chat question out of deck shortcuts under help and routes the deck card only after help closes", async () => {
+    mobile();
+    space.groups = [groupOf("g1", "Launch")];
+    space.questions = [question("a", "g1", "Group question")];
+    pushMainQuestion("z", "h1", "Live question");
+    away();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(view.container.querySelector('[data-question="z"]')).toBeTruthy());
+    const mainCard = view.container.querySelector<HTMLElement>('[data-question="z"]')!;
+    flush(() =>
+      fireEvent.click(
+        within(mainCard).getByRole("button", {
+          name: new RegExp(`${t("chat.question.addNote")}|${t("chat.question.writeAnswer")}`),
+        }),
+      ),
+    );
+    const mainNote = mainCard.querySelector<HTMLTextAreaElement>(
+      'textarea[name="question_answer"]',
+    )!;
+    flush(() => fireEvent.input(mainNote, { target: { value: "Private text not sent" } }));
+    await waitFor(() => expect(element(view, "[data-digest-waiting]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-digest-waiting]")));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="a"]')).toBeTruthy());
+    const article = document.querySelector<HTMLElement>('[data-triage-card="a"]')!;
+    article.setAttribute("tabindex", "-1");
+    flush(() => article.focus());
+    flush(() => fireEvent.keyDown(article, { key: "?" }));
+    await waitFor(() =>
+      expect(screen.getByRole("dialog", { name: t("triage.keys.title") })).toBeTruthy(),
+    );
+    const help = screen.getByRole("dialog", { name: t("triage.keys.title") });
+    const close = within(help).getByRole<HTMLButtonElement>("button", {
+      name: t("common.close"),
+    });
+    flush(() => close.focus());
+    flush(() => fireEvent.keyDown(close, { key: "Enter", ctrlKey: true }));
+    flush(() => fireEvent.keyDown(close, { key: "b" }));
+    await drain();
+    expect(space.questionDecisions).toHaveLength(0);
+    expect(
+      within(article)
+        .getByRole("button", { name: /Production/ })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
+    expect(mainNote.value).toBe("Private text not sent");
+
+    flush(() => closeShortcutLayer());
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: t("triage.keys.title") })).toBeNull(),
+    );
+    flush(() => article.focus());
+    flush(() => fireEvent.keyDown(article, { key: "b" }));
+    expect(
+      within(article)
+        .getByRole("button", { name: /Production/ })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(space.questionDecisions).toHaveLength(0);
+    flush(() => fireEvent.keyDown(article, { key: "Enter", ctrlKey: true }));
+    await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+    expect(space.questionDecisions[0]).toEqual({
+      question: "a",
+      decision: { kind: "answered", text: "Production", option: 1 },
+    });
+    expect(mainNote.value).toBe("Private text not sent");
+  });
+
+  it("keeps the phone directory from letting a background main-chat question write", async () => {
+    mobile();
+    space.groups = [groupOf("g1", "Launch")];
+    space.questions = [question("a", "g1", "Group question")];
+    pushMainQuestion("z", "h1", "Live question");
+    away();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(view.container.querySelector('[data-question="z"]')).toBeTruthy());
+    const mainCard = view.container.querySelector<HTMLElement>('[data-question="z"]')!;
+    flush(() =>
+      fireEvent.click(
+        within(mainCard).getByRole("button", {
+          name: new RegExp(`${t("chat.question.addNote")}|${t("chat.question.writeAnswer")}`),
+        }),
+      ),
+    );
+    const mainNote = mainCard.querySelector<HTMLTextAreaElement>(
+      'textarea[name="question_answer"]',
+    )!;
+    flush(() => fireEvent.input(mainNote, { target: { value: "Private text not sent" } }));
+    await waitFor(() => expect(element(view, "[data-digest-waiting]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-digest-waiting]")));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="a"]')).toBeTruthy());
+    flush(() => fireEvent.click(screen.getByRole("button", { name: /Queue/ })));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-queue-item="a"]')).toBeTruthy(),
+    );
+    const close = screen.getAllByRole("dialog").at(-1)!;
+    const closeButton = within(close).getByRole<HTMLButtonElement>("button", {
+      name: t("common.close"),
+    });
+    flush(() => closeButton.focus());
+    flush(() => fireEvent.keyDown(closeButton, { key: "Enter", ctrlKey: true }));
+    flush(() => fireEvent.keyDown(closeButton, { key: "b" }));
+    await drain();
+    expect(space.questionDecisions).toHaveLength(0);
+    expect(mainNote.value).toBe("Private text not sent");
+    flush(() => closeShortcutLayer());
+    await waitFor(() => expect(document.querySelector('[data-triage-queue-item="a"]')).toBeNull());
+    const article = document.querySelector<HTMLElement>('[data-triage-card="a"]')!;
+    article.setAttribute("tabindex", "-1");
+    flush(() => article.focus());
+    flush(() => fireEvent.keyDown(article, { key: "b" }));
+    flush(() => fireEvent.keyDown(article, { key: "Enter", ctrlKey: true }));
+    await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+    expect(space.questionDecisions[0]?.question).toBe("a");
+    expect(mainNote.value).toBe("Private text not sent");
+  });
+
+  it("reports the same effective remainder on the return bar and inbox after a local answer before the held attention list lands", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.questions = [
+      question("q1", "h1", "First question"),
+      question("q2", "h1", "Second question"),
+    ];
+    away();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-digest-waiting]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-digest-waiting]")));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    const releaseList = space.holdCommandResult("attention_list");
+    flush(() =>
+      fireEvent.click(
+        within(document.querySelector<HTMLElement>('[data-triage-card="q1"]')!).getByRole(
+          "button",
+          { name: /Staging/ },
+        ),
+      ),
+    );
+    await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q2"]')).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-triage-full-top]")));
+    await waitFor(() => expect(returnBar(view)).toBeTruthy());
+    await waitFor(() => expect(returnBar(view)?.textContent).toContain("Back to triage (1 left)"));
+    expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("1");
+    expect(returnBar(view)?.textContent).not.toContain("2 left");
+    releaseList();
+    await waitFor(() =>
+      expect(space.asked.filter((name) => name === "attention_list").length).toBeGreaterThan(1),
+    );
+    await drain();
+    await drain();
+    expect(returnBar(view)?.textContent).toContain("Back to triage (1 left)");
+    expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("1");
+  });
+
+  it("keeps an unhydrated explicit remainder after a local answer instead of reporting zero", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.questions = [question("q1", "h1", "Only hydrated question")];
+    space.waitingRequestsOverride = 4;
+    away();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-digest-waiting]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-digest-waiting]")));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    const releaseList = space.holdCommandResult("attention_list");
+    space.waitingRequestsOverride = 3;
+    flush(() =>
+      fireEvent.click(
+        within(document.querySelector<HTMLElement>('[data-triage-card="q1"]')!).getByRole(
+          "button",
+          { name: /Staging/ },
+        ),
+      ),
+    );
+    await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("3");
+    expect(deckDialog().textContent).not.toContain("All done");
+    releaseList();
+    await waitFor(() =>
+      expect(space.asked.filter((name) => name === "attention_list").length).toBeGreaterThan(1),
+    );
+    await drain();
+    await drain();
+    expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("3");
+  });
 });

@@ -565,7 +565,9 @@ export function createChatSelectors({
     trustedCount: number;
     unknownCount: number;
     postProjectionMutedCount: number;
+    postProjectionMutedKeys: string[];
     memberKeys: string[];
+    trustedMemberKeys: string[];
     entries: AttentionEntry[];
     previewableEntries: AttentionEntry[];
     summons: SummonAttentionItem[];
@@ -578,7 +580,9 @@ export function createChatSelectors({
         trustedCount: 0,
         unknownCount: 0,
         postProjectionMutedCount: 0,
+        postProjectionMutedKeys: [],
         memberKeys: [],
+        trustedMemberKeys: [],
         entries: [],
         previewableEntries: [],
         summons: [],
@@ -605,7 +609,9 @@ export function createChatSelectors({
     let trustedCount = 0;
     let unknownCount = 0;
     let postProjectionMutedCount = 0;
+    const postProjectionMutedKeys: string[] = [];
     const memberKeys: string[] = [];
+    const trustedMemberKeys: string[] = [];
     const projectionRevision = chatState.attentionProjectionRevision ?? 0;
     const tally = (fact: AttentionMuteFact, scope: AttentionMuteScope, memberKey: string): void => {
       if (fact.state === "muted") {
@@ -619,12 +625,15 @@ export function createChatSelectors({
           projected === "unmuted"
         ) {
           postProjectionMutedCount += 1;
+          postProjectionMutedKeys.push(memberKey);
         }
         return;
       }
       memberKeys.push(memberKey);
-      if (fact.state === "unmuted") trustedCount += 1;
-      else unknownCount += 1;
+      if (fact.state === "unmuted") {
+        trustedCount += 1;
+        trustedMemberKeys.push(memberKey);
+      } else unknownCount += 1;
     };
     for (const entry of attentionEntries()) {
       const id = attentionId(entry);
@@ -699,7 +708,9 @@ export function createChatSelectors({
       trustedCount,
       unknownCount,
       postProjectionMutedCount,
+      postProjectionMutedKeys,
       memberKeys,
+      trustedMemberKeys,
       entries,
       previewableEntries,
       summons,
@@ -707,6 +718,20 @@ export function createChatSelectors({
       taskRequests,
       previewableTaskRequests,
     };
+  });
+
+  // Keys answered locally in the current attention generation. They are still
+  // in the projection the explicit total describes until the next applied
+  // list, so the effective remainder deducts them once without losing an
+  // unhydrated count or re-adding them after the explicit total takes over.
+  const localHandledWaitingKeys = createMemo(() => {
+    const handled = chatState.attentionLocalHandled ?? {};
+    const generation = chatState.attentionGeneration;
+    const keys = new Set<string>();
+    for (const [key, handledGeneration] of Object.entries(handled)) {
+      if (handledGeneration === generation) keys.add(key);
+    }
+    return keys;
   });
 
   // The unmuted, undismissed T1 request item count the window title and Dock
@@ -721,25 +746,37 @@ export function createChatSelectors({
     // requests the page may not have hydrated yet. Older Spaces omit the field
     // and fall back to the local projection above.
     const authoritative = chatState.attentionWaitingRequests;
+    const localHandled = localHandledWaitingKeys();
+    const handledCount = (keys: readonly string[]) =>
+      keys.reduce((count, key) => count + (localHandled.has(key) ? 1 : 0), 0);
+    const handledActive = [...localHandled].filter(
+      (key) => !unmutedWaiting().postProjectionMutedKeys.includes(key),
+    ).length;
     if (typeof authoritative === "number") {
       // A current-generation Space mute is the newest fact and still hides a
       // stale explicit count; an old-generation carry cannot deny a fresh
       // authoritative answer.
       if (spaceCurrent) return 0;
       const items = unmutedWaiting();
+      const handledTrusted = handledCount(items.trustedMemberKeys);
       // A confirmed mute that truly postdates this projection removes its
       // local waiting members from the stale explicit total. Facts the Space
       // had already excluded are not subtracted again, and confirmed unmuted
       // local items are always a floor. The same effective count feeds the
       // digest card, the roster inbox, and the triage deck.
-      return Math.max(0, authoritative - items.postProjectionMutedCount, items.trustedCount);
+      return Math.max(
+        0,
+        authoritative - items.postProjectionMutedCount - handledActive,
+        items.trustedCount - handledTrusted,
+      );
     }
     if (spaceCurrent) return 0;
     // Without an explicit authoritative count (an older Space, or a modern
     // zero answer before its field support is known) only locally confirmed
     // unmuted requests are a definite wait. An unconfirmed scope cannot fill
     // the first-opening threshold or be reported as a total.
-    return unmutedWaiting().trustedCount;
+    const items = unmutedWaiting();
+    return Math.max(0, items.trustedCount - handledCount(items.trustedMemberKeys));
   });
   // Whether waitingRequests is a current-generation explicit total from the
   // Space rather than the older Space's local fallback. Consumers that report
@@ -764,12 +801,14 @@ export function createChatSelectors({
     if (limit <= 0) return [] as string[];
     const previews: string[] = [];
     const items = unmutedWaiting();
+    const localHandled = localHandledWaitingKeys();
     const push = (text: string | null | undefined) => {
       const trimmed = text?.trim() ?? "";
       if (trimmed !== "" && previews.length < limit) previews.push(trimmed);
     };
     for (const entry of items.previewableEntries) {
       if (previews.length >= limit) break;
+      if (localHandled.has(attentionId(entry))) continue;
       if (entry.kind === "question") {
         push(entry.question.input.text || entry.detail);
       } else if (entry.kind === "approval") {
@@ -787,10 +826,12 @@ export function createChatSelectors({
     }
     for (const summon of items.previewableSummons) {
       if (previews.length >= limit) break;
+      if (localHandled.has(`summon:${summon.summon}`)) continue;
       push(summon.reason || summonKindLabel(summon.kind));
     }
     for (const request of items.previewableTaskRequests) {
       if (previews.length >= limit) break;
+      if (localHandled.has(`task:${request.task}`)) continue;
       push(request.title || request.board_name);
     }
     return previews;

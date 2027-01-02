@@ -1597,9 +1597,11 @@ const app: Record<AppKey, string> = {
   "chat.credential.grant.persistent.hint":
     "{name} 以后也可以使用这个条目，直到你在凭证库撤销。值不会进入聊天。",
   "chat.credential.granted": "已授权",
+  "chat.credential.invalidated": "此请求已失效，未提交的内容已清除。",
   "chat.credential.hostMismatch": "这个请求还写有 {host}。请确认地址是你预期的站点。",
   "chat.credential.open": "打开",
   "chat.credential.openFor": "打开 {label}",
+  "chat.credential.paused": "等待重新确认，暂时不能提交。",
   "chat.credential.provideOnce": "仅本次提供",
   "chat.credential.provided": "已提供",
   "chat.credential.replace":
@@ -1913,6 +1915,7 @@ const app: Record<AppKey, string> = {
   "chat.question.options": "可选回答",
   "chat.question.partialHint": "可以只回答一部分。",
   "chat.question.remaining": "还有 {minutes} 分钟过期",
+  "chat.question.restoreHint": "请先选择或点按此卡确认恢复的草稿，再发送回答。",
   "chat.question.send": "发送回答",
   "chat.question.skip": "跳过",
   "chat.question.skipped": "已跳过",

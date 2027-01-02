@@ -87,6 +87,10 @@ export interface CredentialDialogProps {
   pending: boolean;
   readOnly?: boolean;
   offline?: boolean;
+  // The host temporarily cannot confirm this request (for example a mute
+  // table recovery made its item unknown). Keep the editing context and its
+  // focus, but pause submit and decline until the item is confirmed again.
+  paused?: boolean;
   restoreFocus?: () => HTMLElement | undefined;
   onTakeOver?: () => void;
   onClose: () => void;
@@ -133,6 +137,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
   const schema = createMemo(() => credentialDialogSchema(props.request));
   const structured = () => schema() !== null;
   const blocked = () => props.pending || props.offline === true;
+  const submitBlocked = () => blocked() || props.paused === true;
   const ephemeralOnly = () => props.request.ephemeral_only === true;
   const waiting = () => isRequestWaiting(props.request);
   // A replacing request updates one entry the User already holds: the entry's
@@ -307,7 +312,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
 
   async function submitNew(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    if (blocked() || !waiting()) return;
+    if (submitBlocked() || !waiting()) return;
     const isEphemeral = ephemeralOnly() || (!replacing() && !saveToVault());
     if (structured()) {
       const current = schema();
@@ -355,7 +360,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
   async function submitExisting(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     const entry = selected();
-    if (blocked() || ephemeralOnly() || entry === null || !canGrant()) return;
+    if (submitBlocked() || ephemeralOnly() || entry === null || !canGrant()) return;
     const lasting = persistent();
     await runCredentialAction(() => props.onGrant(props.request, entry, lasting));
   }
@@ -369,7 +374,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
   }
 
   async function declineFromModal(): Promise<void> {
-    if (blocked() || !waiting()) return;
+    if (submitBlocked() || !waiting()) return;
     setSubmitError(null);
     let outcome: unknown;
     try {
@@ -410,10 +415,10 @@ export function CredentialDialog(props: CredentialDialogProps) {
   };
 
   const confirmDisabled = () => {
-    if (activeMode() === "existing") return blocked() || !canGrant();
+    if (activeMode() === "existing") return submitBlocked() || !canGrant();
     const current = schema();
     return (
-      blocked() ||
+      submitBlocked() ||
       !waiting() ||
       (!structured() || current === null
         ? blank()
@@ -468,19 +473,26 @@ export function CredentialDialog(props: CredentialDialogProps) {
       onClose={closeModal}
       onSubmit={submitForm}
       customFooter={
-        <Show when={submitError()}>
-          {(message) => (
-            <Banner tone="error" class="credential__submit-error">
-              {message()}
-            </Banner>
-          )}
-        </Show>
+        <>
+          <Show when={props.paused === true}>
+            <p class="credential__warning credential__paused" role="status">
+              {t("chat.credential.paused")}
+            </p>
+          </Show>
+          <Show when={submitError()}>
+            {(message) => (
+              <Banner tone="error" class="credential__submit-error">
+                {message()}
+              </Banner>
+            )}
+          </Show>
+        </>
       }
       footer={{
         cancel: {
           label: t("chat.credential.decline"),
           onClick: () => void declineFromModal(),
-          disabled: blocked() || !waiting(),
+          disabled: submitBlocked() || !waiting(),
         },
         confirm: {
           label: confirmLabel(),

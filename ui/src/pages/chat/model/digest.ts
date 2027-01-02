@@ -105,6 +105,10 @@ export interface DigestDeps {
   // refresh that arrives with the same key while another background read is
   // in flight is a duplicate; a different key is a newer change to follow up.
   backgroundRefreshKey?: () => string;
+  // A stable key for the content an explicit first-open read describes. A
+  // newer projection with the same members/outcomes/devices keeps its
+  // qualification and may commit; changed content re-reads once.
+  contentKey?: () => string;
 }
 
 // One gate shared by the model effect and the page's view exit: a card shows
@@ -157,6 +161,9 @@ export interface DigestRuntime {
   retireCard(): void;
   // Re-evaluates a deferred qualification after the mute table confirms.
   recheckQualification(): void;
+  // Applies a newer explicit title intent once keep-last is confirmed below
+  // the opening threshold, without issuing another read.
+  confirmKeepLast(): void;
   // Whether unconfirmed candidates can still change the opening threshold or
   // the keep-last decision for the current projection.
   isUncertain(): boolean;
@@ -205,6 +212,7 @@ interface TriggerQualification {
   generation: number;
   epoch: number;
   revoked: boolean;
+  contentKey?: string;
 }
 
 interface PendingQualification {
@@ -356,12 +364,37 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   // ask still renames the trigger to `asked` while keeping the old summary
   // and fingerprint.
   function keepCard(trigger: DigestTrigger | "refresh"): void {
-    const current = deps.chat.digest;
+    const { current, replaced } = untrack(() => {
+      const card = deps.chat.digest;
+      return {
+        current: card,
+        replaced: card !== null && digestBatchReplaced(card.members, deps.batchMembers()),
+      };
+    });
     if (current === null) return;
+    if (replaced) {
+      pendingCardTrigger = null;
+      return;
+    }
     if ((trigger === "asked" || pendingCardTrigger === "asked") && current.trigger !== "asked") {
       deps.updateChat({ digest: { ...current, trigger: "asked" } });
     }
     pendingCardTrigger = null;
+  }
+
+  function confirmKeepLast(): void {
+    const { current, replaced } = untrack(() => {
+      const card = deps.chat.digest;
+      return {
+        current: card,
+        replaced: card !== null && digestBatchReplaced(card.members, deps.batchMembers()),
+      };
+    });
+    if (current === null || replaced) {
+      pendingCardTrigger = null;
+      return;
+    }
+    if (pendingCardTrigger !== null) keepCard("refresh");
   }
 
   function refreshKey(): string {
@@ -376,9 +409,19 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     });
   }
 
+  function contentKey(): string {
+    return untrack(() => {
+      if (deps.contentKey !== undefined) return deps.contentKey();
+      return [
+        deps.batchMembers().join(","),
+        deps.chat.recentOutcomes.map((outcome) => `${outcome.task}:${outcome.seq}`).join(","),
+      ].join("|");
+    });
+  }
+
   function dispatchPendingBackgroundRefresh(): void {
     if (!pendingBackgroundRefresh) return;
-    if (projectionStale) return;
+    if (projectionStale || deps.commands.isConnected?.() === false) return;
     pendingBackgroundRefresh = false;
     const shouldRefresh = untrack(() => {
       const current = deps.chat.digest;
@@ -413,6 +456,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       return;
     }
     const requestEpoch = epoch;
+    const requestGeneration = deps.attentionGeneration();
     const requestBatch = trigger === "refresh" ? (deps.chat.digest?.fingerprint ?? null) : null;
     if (trigger === "refresh" && requestBatch === null) return;
     const requestRefreshKey = trigger === "refresh" ? refreshKey() : null;
@@ -425,6 +469,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
             generation: deps.attentionGeneration(),
             epoch: requestEpoch,
             revoked: false,
+            contentKey: contentKey(),
           };
     if (qualification !== null) inflightQualification = qualification;
     let snapshot: DigestSnapshotResult;
@@ -464,9 +509,15 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     if (trigger === "refresh") {
       const current = deps.chat.digest;
       if (current === null || current.fingerprint !== requestBatch) return;
+      if (projectionStale || deps.commands.isConnected?.() === false) {
+        pendingBackgroundRefresh = true;
+        return;
+      }
     }
     const staleRefresh =
-      trigger === "refresh" && requestRefreshKey !== null && refreshKey() !== requestRefreshKey;
+      trigger === "refresh" &&
+      ((requestRefreshKey !== null && refreshKey() !== requestRefreshKey) ||
+        deps.attentionGeneration() !== requestGeneration);
     if (qualification !== null) {
       // Revalidate the original qualification before committing: a complete
       // calibration that replaced every member of the projection this read
@@ -495,6 +546,26 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
         // confirms and the threshold still holds.
         parkQualification(qualification.trigger, qualification.members);
         return;
+      }
+      if (qualification.contentKey !== undefined && contentKey() !== qualification.contentKey) {
+        // The trigger's qualification still holds (the batch intersects and
+        // the threshold still passes), but the projection content it described
+        // is no longer current. Drop the stale snapshot and read once against
+        // the current projection instead of painting old content or a new
+        // fingerprint for it.
+        const stillEligible = localBacklog() >= 2 || keepLast(deps.chat.digest);
+        if (stillEligible) {
+          if (nextTrigger === null || nextTrigger.trigger === "refresh") {
+            nextTrigger = {
+              trigger: qualification.trigger,
+              members: [...deps.batchMembers()],
+              generation: deps.attentionGeneration(),
+              epoch,
+              revoked: false,
+            };
+          }
+          return;
+        }
       }
     }
     if (trigger === "away") {
@@ -880,6 +951,10 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       }
       return;
     }
+    if (pendingBackgroundRefresh && !projectionStale) {
+      dispatchPendingBackgroundRefresh();
+      return;
+    }
     if (!pendingAwayRefresh) return;
     if (projectionStale && untrack(() => deps.chat.attentionLoaded)) {
       // A reconnect notifies the connection before the recovery page lands.
@@ -1069,6 +1144,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     retire,
     retireCard,
     recheckQualification,
+    confirmKeepLast,
     isUncertain,
   };
 }

@@ -2516,6 +2516,23 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         .join(","),
     ].join("|");
   };
+  const digestContentKey = (): string => {
+    return [
+      attentionEntries().map(attentionId).join(","),
+      chatState.recentOutcomes.map((outcome) => `${outcome.task}:${outcome.seq}`).join(","),
+      chatState.attentionSummons.map((summon) => `summon:${summon.summon}`).join(","),
+      chatState.attentionTaskRequests.map((request) => `task:${request.task}`).join(","),
+      chatState.attentionItems
+        .map(
+          (item) =>
+            `${item.id}:${item.kind}:${item.conversation}:${item.created_at}:${
+              item.expires_at ?? ""
+            }:${item.summary}`,
+        )
+        .join(","),
+      chatState.computerUpdates.map((notice) => `${notice.computer_id}:${notice.status}`).join(","),
+    ].join("|");
+  };
   digestRuntime = createDigestRuntime({
     commands,
     chat: chatState,
@@ -2526,6 +2543,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     unknownWaitingCount: () => digestWaitingUnknown(),
     batchMembers: digestBatchMembers,
     backgroundRefreshKey: digestBackgroundRefreshKey,
+    contentKey: digestContentKey,
     attentionGeneration: () => chatState.attentionGeneration,
     activeConversation,
     refreshAttention: () => scheduler.queueAttentionRefresh(),
@@ -2654,6 +2672,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       }
       if (value.backlog < 2) {
         digestSignature = value.signature;
+        digestRuntime?.confirmKeepLast();
         return;
       }
       if (!first && value.signature === digestSignature) {
@@ -2710,6 +2729,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       digest: null,
       recentOutcomes: [],
       computerUpdates: [],
+      attentionLocalHandled: {},
       latestSeqs: {},
       latestMainSeqs: {},
       mainUnreadSeq: {},
@@ -2739,6 +2759,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     vendorsRead = false;
     setVendors([]);
     setVendorsLoaded(false);
+  }
+
+  function markWaitingHandled(key: string): void {
+    setChatState((draft) => {
+      draft.attentionLocalHandled = {
+        ...draft.attentionLocalHandled,
+        [key]: draft.attentionGeneration,
+      };
+    });
   }
 
   function invalidateBotReads(): void {
@@ -3117,6 +3146,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     vendorsLoaded,
     waitingBots,
     waitingRequests,
+    markWaitingHandled,
     waitingRequestsAuthoritative,
     waitingOf,
     waitingRunOf,

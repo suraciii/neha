@@ -92,6 +92,8 @@ function setup(options: {
   attentionGeneration?: () => number;
   activeConversation?: () => Conversation | null;
   connected?: boolean;
+  backgroundRefreshKey?: () => string;
+  contentKey?: () => string;
   reply?: (name: string, args?: unknown) => Promise<unknown> | unknown;
 }) {
   const chat = options.chat ?? state();
@@ -121,6 +123,8 @@ function setup(options: {
     unknownWaitingCount: options.unknownWaitingCount ?? (() => 0),
     batchMembers: options.batchMembers ?? (() => []),
     attentionGeneration: options.attentionGeneration ?? (() => 0),
+    backgroundRefreshKey: options.backgroundRefreshKey,
+    contentKey: options.contentKey,
     activeConversation: options.activeConversation ?? (() => null),
     refreshAttention,
   });
@@ -1196,7 +1200,7 @@ describe("away detection", () => {
     expect(attempts).toBe(2);
     expect(chat.digest?.fingerprint).toBe("fp-refresh");
     expect(chat.digest?.trigger).toBe("asked");
-    expect(members).toEqual(["q1", "q2"]);
+    expect(chat.digest?.members).toEqual(["q1", "q2"]);
   });
 
   it("keeps the newer ask title when the table confirms before the held ask answer", async () => {
@@ -1909,4 +1913,254 @@ describe("keeping the last actionable item", () => {
     expect(command).not.toHaveBeenCalled();
     expect(chat.digest?.fingerprint).toBe("fp-open");
   });
+
+  it("drops a background answer that lands after a disconnect and follows up after the fresh projection", async () => {
+    let generation = 0;
+    const members = ["q1", "q2"];
+    let attempts = 0;
+    let release!: (value: DigestSnapshotResult) => void;
+    const chat = state({
+      digest: openDigest({ waiting: 2, backlog: 2, members: ["q1", "q2"] }),
+      attentionLoaded: true,
+    });
+    const { runtime, setConnected } = setup({
+      chat,
+      waitingCount: () => 2,
+      batchMembers: () => members,
+      attentionGeneration: () => generation,
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        if (attempts === 1) {
+          return new Promise<DigestSnapshotResult>((resolve) => {
+            release = resolve;
+          });
+        }
+        return snapshot({
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          fingerprint: "fp-fresh",
+          computer_updates: [],
+        });
+      },
+    });
+    const refresh = runtime.refresh("refresh");
+    await Promise.resolve();
+    expect(attempts).toBe(1);
+    setConnected(false);
+    runtime.connectionChanged(false);
+    release(
+      snapshot({
+        waiting: 2,
+        unread_outcomes: 0,
+        backlog: 2,
+        fingerprint: "fp-stale",
+        computer_updates: [{ computer_id: "c1", status: "update_required" } as never],
+      }),
+    );
+    await refresh;
+    await settle();
+    expect(attempts).toBe(1);
+    expect(chat.digest?.fingerprint).toBe("fp-open");
+    expect(chat.digest?.computerUpdates).toEqual([]);
+
+    // The fresh projection keeps the same batch, so the held intent follows
+    // up once against it instead of painting the pre-disconnect answer.
+    generation = 1;
+    setConnected(true);
+    runtime.connectionChanged(true);
+    runtime.recheckQualification();
+    await settle();
+    expect(attempts).toBe(2);
+    expect(chat.digest?.fingerprint).toBe("fp-fresh");
+    expect(chat.digest?.computerUpdates).toEqual([]);
+  });
+
+  it("drops a background answer whose projection generation changed even without a disconnect", async () => {
+    let generation = 0;
+    let attempts = 0;
+    let release!: (value: DigestSnapshotResult) => void;
+    const members = ["q1", "q2"];
+    const chat = state({
+      digest: openDigest({ waiting: 2, backlog: 2, members: ["q1", "q2"] }),
+      attentionLoaded: true,
+    });
+    const { runtime } = setup({
+      chat,
+      waitingCount: () => 2,
+      batchMembers: () => members,
+      attentionGeneration: () => generation,
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        if (attempts === 1) {
+          return new Promise<DigestSnapshotResult>((resolve) => {
+            release = resolve;
+          });
+        }
+        return snapshot({
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          fingerprint: "fp-fresh",
+          computer_updates: [],
+        });
+      },
+    });
+    const refresh = runtime.refresh("refresh");
+    await Promise.resolve();
+    generation = 1;
+    release(
+      snapshot({
+        waiting: 2,
+        unread_outcomes: 0,
+        backlog: 2,
+        fingerprint: "fp-stale",
+        computer_updates: [{ computer_id: "c1", status: "update_required" } as never],
+      }),
+    );
+    await refresh;
+    await settle();
+    expect(attempts).toBe(2);
+    expect(chat.digest?.fingerprint).toBe("fp-fresh");
+    expect(chat.digest?.computerUpdates).toEqual([]);
+  });
+
+  for (const blockedFirst of [false, true]) {
+    it(`drops a stale explicit first-open answer when the projection content changed and re-reads once (${blockedFirst ? "blocked-first" : "blocked-last"})`, async () => {
+      let members = ["q1", "q2", "x1", "x2"];
+      let waiting = 4;
+      let generation = 0;
+      let attempts = 0;
+      let release!: (value: DigestSnapshotResult) => void;
+      const notice = {
+        computer_id: "c1",
+        name: "Workstation",
+        status: "update_required",
+        target_version: "2099.12.99",
+        target_build_id: "build-1",
+        missing_capabilities: ["computer_mcp"],
+        update_capability: { kind: "manual_only", reason: "legacy_daemon" },
+      } as never;
+      let computerUpdates: unknown[] = blockedFirst ? [notice] : [];
+      const chat = state({ attentionLoaded: true });
+      const { runtime } = setup({
+        chat,
+        waitingCount: () => waiting,
+        batchMembers: () => members,
+        attentionGeneration: () => generation,
+        contentKey: () => `${members.join(",")}|${computerUpdates.length}`,
+        reply: (name) => {
+          if (name !== "digest_snapshot") return undefined;
+          attempts += 1;
+          if (attempts === 1) {
+            return new Promise<DigestSnapshotResult>((resolve) => {
+              release = resolve;
+            });
+          }
+          return snapshot({
+            waiting: 2,
+            unread_outcomes: 0,
+            backlog: 2,
+            fingerprint: "fp-new",
+            computer_updates: computerUpdates as never,
+          });
+        },
+      });
+      const asked = runtime.refresh("asked");
+      await Promise.resolve();
+      expect(attempts).toBe(1);
+      members = ["x1", "x2"];
+      waiting = 2;
+      generation = 1;
+      computerUpdates = blockedFirst ? [] : [notice];
+      release(
+        snapshot({
+          waiting: 4,
+          unread_outcomes: 0,
+          backlog: 4,
+          fingerprint: "fp-old",
+          computer_updates: (blockedFirst ? [] : [notice]) as never,
+        }),
+      );
+      await asked;
+      await settle();
+      expect(attempts).toBe(2);
+      expect(chat.digest?.fingerprint).toBe("fp-new");
+      expect(chat.digest?.members).toEqual(["x1", "x2"]);
+      expect(chat.digest?.trigger).toBe("asked");
+      expect(chat.digest?.computerUpdates).toEqual(computerUpdates);
+    });
+  }
+
+  for (const answerFirst of [true, false]) {
+    it(`applies the newer explicit title when keep-last is confirmed for the last item (${answerFirst ? "answer-first" : "table-first"})`, async () => {
+      let waiting = 1;
+      let unknown = 1;
+      const members = ["q1"];
+      let generation = 0;
+      let attempts = 0;
+      let release!: (value: DigestSnapshotResult) => void;
+      const chat = state({
+        digest: openDigest({ waiting: 2, members: ["q1", "q2"], trigger: "away" }),
+        attentionLoaded: true,
+      });
+      const { runtime } = setup({
+        chat,
+        waitingCount: () => waiting,
+        unknownWaitingCount: () => unknown,
+        batchMembers: () => members,
+        attentionGeneration: () => generation,
+        reply: (name) => {
+          if (name !== "digest_snapshot") return undefined;
+          attempts += 1;
+          return new Promise<DigestSnapshotResult>((resolve) => {
+            release = resolve;
+          });
+        },
+      });
+      const asked = runtime.refresh("asked");
+      await Promise.resolve();
+      expect(attempts).toBe(1);
+      if (answerFirst) {
+        release(
+          snapshot({
+            waiting: 1,
+            unread_outcomes: 0,
+            backlog: 1,
+            summary: null,
+            fingerprint: null,
+          }),
+        );
+        await asked;
+        await settle();
+        expect(chat.digest?.trigger).toBe("away");
+        waiting = 1;
+        unknown = 0;
+        generation = 1;
+        runtime.recheckQualification();
+        runtime.confirmKeepLast();
+      } else {
+        waiting = 1;
+        unknown = 0;
+        generation = 1;
+        runtime.recheckQualification();
+        release(
+          snapshot({
+            waiting: 1,
+            unread_outcomes: 0,
+            backlog: 1,
+            summary: null,
+            fingerprint: null,
+          }),
+        );
+        await asked;
+        await settle();
+      }
+      expect(chat.digest?.fingerprint).toBe("fp-open");
+      expect(chat.digest?.trigger).toBe("asked");
+      expect(attempts).toBe(1);
+    });
+  }
 });

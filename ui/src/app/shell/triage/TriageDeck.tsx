@@ -28,6 +28,7 @@ import type {
   BoardTaskOutcome,
   BoardView,
   Bot,
+  BotPicture,
   Chat,
   Commands,
   Computer,
@@ -44,6 +45,7 @@ import type {
   TaskView,
   User,
   VaultEntry,
+  VaultRequest,
 } from "@/shared/api";
 import {
   openSpaceFileInDesktop,
@@ -88,7 +90,11 @@ import DialogShell from "@/shared/ui/DialogShell";
 import type { IconName } from "@/shared/ui/Icon";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
-import type { QuestionDraft, TaskRefCardReference } from "@/widgets/answer-cards";
+import {
+  CredentialDialog,
+  type QuestionDraft,
+  type TaskRefCardReference,
+} from "@/widgets/answer-cards";
 import PageViewer from "@/widgets/page-viewer";
 import ConversationSlice, { type TriageConversationActions } from "./ConversationSlice";
 import {
@@ -147,6 +153,14 @@ export interface BoardRequestsSheetProps {
   // an older Space's local fallback. An explicit total is authoritative over
   // an older trusted count; the fallback keeps temporarily unknown members.
   waitingRequestsAuthoritative?: boolean;
+  // The projection generation that produced waitingRequests and whether the
+  // host already reconciled local answers into that number. A component host
+  // can omit the generation; it then reconciles its own successes by member.
+  waitingRequestsGeneration?: number;
+  waitingRequestsReconciled?: boolean;
+  // Reports a locally answered request key so the host's shared effective
+  // remainder can deduct it before the next attention projection lands.
+  onWaitingHandled?: (key: string) => void;
   tasks?: TaskView[];
   pageEvents?: number;
   soloLocal?: boolean;
@@ -183,6 +197,15 @@ function parseTime(value: string | null | undefined): number | null {
   if (!value) return null;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+function credentialRequestWaiting(request: VaultRequest): boolean {
+  return (
+    request.saved !== true &&
+    request.declined !== true &&
+    request.expired !== true &&
+    request.granted_entry == null
+  );
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -356,6 +379,17 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   const questionDrafts = new Map<string, QuestionDraft>();
   const replyDrafts = new Map<string, string>();
   const outgoingDrafts = new Map<string, OutgoingDraftValues>();
+  const [localHandledGeneration, setLocalHandledGeneration] = createSignal(
+    new Map<string, number>(),
+  );
+  const [credentialEdit, setCredentialEdit] = createSignal<{
+    key: string;
+    request: VaultRequest;
+    botName: string;
+    botPicture?: BotPicture | null;
+  } | null>(null);
+  let credentialTrigger: HTMLButtonElement | undefined;
+  let credentialReturnKey: string | null = null;
   const [drag, setDrag] = createSignal<{ dx: number; dy: number } | null>(null);
 
   createEffect(
@@ -518,15 +552,26 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     }
     if (props.waitingRequestsAuthoritative === true) {
       // A current-generation explicit total is the same number the card and
-      // inbox read; only operable visible cards can raise it, never an older
-      // trusted count or an unhydrated local order.
-      const handled = handledKeys();
-      const knownOpen = knownKeys().some((key) => !handled.has(key));
-      if (!knownOpen && handled.size > 0) return 0;
-      return Math.max(visibleKeys.length, authoritative);
+      // inbox read; deduct only the local successes still contained in that
+      // total, and let a newer reconciled count take over without a second
+      // deduction. Unhydrated requests are never zero, and the local order is
+      // never a cap.
+      return Math.max(visibleKeys.length, effectiveAuthoritative());
     }
     return Math.max(visibleKeys.length, Math.min(authoritative, orderKeys.length), retainedUnknown);
   });
+  function effectiveAuthoritative(): number {
+    const authoritative = props.waitingRequests ?? 0;
+    if (props.waitingRequestsAuthoritative !== true) return authoritative;
+    if (props.waitingRequestsReconciled === true) return authoritative;
+    const generation = props.waitingRequestsGeneration ?? 0;
+    const known = new Set(knownKeys());
+    let handled = 0;
+    for (const [key, handledGeneration] of localHandledGeneration()) {
+      if (handledGeneration === generation && known.has(key)) handled += 1;
+    }
+    return Math.max(0, authoritative - handled);
+  }
   const showFinish = () => visibleOrder().length === 0 || finishPreview() || currentItem() === null;
   const canMoveEnd = () => {
     const list = visibleOrder();
@@ -580,8 +625,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   // newer than its projection (the card and inbox read the same number). Any
   // part the visible queue cannot explain keeps the round neutral; a pending
   // or unconfirmed mute is not allowed to explain it away.
-  const unexplainedWaiting = () =>
-    Math.max(0, (props.waitingRequests ?? 0) - visibleOrder().length);
+  const unexplainedWaiting = () => Math.max(0, effectiveAuthoritative() - visibleOrder().length);
   const finishCleared = () =>
     visibleOrder().length === 0 &&
     failedOutcomes().length === 0 &&
@@ -655,6 +699,74 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     }, NOTICE_MS);
   }
 
+  // A credential editor lives above the card queue so a temporarily unknown
+  // item does not unmount an open secure form mid-typing. Secrets stay inside
+  // CredentialDialog's own signals; this session keeps only the request key
+  // and metadata. A confirmed loss closes the form and scrubs the draft.
+  function openCredentialEditor(
+    item: TriageItem,
+    request: VaultRequest,
+    trigger: HTMLButtonElement | undefined,
+  ) {
+    if (item.key !== currentKey()) return;
+    credentialTrigger = trigger;
+    credentialReturnKey = item.key;
+    setCredentialEdit({
+      key: item.key,
+      request,
+      botName: item.botName,
+      botPicture: props.bots?.find((bot) => bot.id === item.botId)?.picture ?? null,
+    });
+  }
+
+  const credentialDialog = createMemo(() => {
+    const session = credentialEdit();
+    if (session === null) return null;
+    const item = itemSnapshots().get(session.key) ?? itemsByKey().get(session.key) ?? null;
+    const entry = item?.entry?.kind === "credential" ? item.entry : null;
+    return {
+      session,
+      item,
+      request: entry?.request ?? session.request,
+      botName: item?.botName ?? session.botName,
+      botPicture:
+        (item?.botId ? props.bots?.find((bot) => bot.id === item.botId)?.picture : undefined) ??
+        session.botPicture,
+      paused: hiddenKeys().has(session.key),
+    };
+  });
+
+  createEffect(
+    () => {
+      const session = credentialEdit();
+      if (session === null) return null;
+      return {
+        session,
+        suspended: props.suspended === true,
+        known: knownKeys().includes(session.key),
+        muted: mutedKeys().has(session.key),
+        item: itemSnapshots().get(session.key) ?? itemsByKey().get(session.key) ?? null,
+      };
+    },
+    (value) => {
+      if (value === null) return;
+      if (value.suspended) {
+        setCredentialEdit(null);
+        return;
+      }
+      const entry = value.item?.entry?.kind === "credential" ? value.item.entry : null;
+      if (!value.known || value.muted || entry === null) {
+        setCredentialEdit(null);
+        flashNotice(untrack(() => t("chat.credential.invalidated")));
+        return;
+      }
+      if (!credentialRequestWaiting(entry.request)) {
+        setCredentialEdit(null);
+        flashNotice(untrack(() => t("chat.credential.invalidated")));
+      }
+    },
+  );
+
   const noticeText = createMemo(() => {
     const current = removedNotice();
     if (current === null) return null;
@@ -669,6 +781,12 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
 
   function settleSuccess(key: string, label: string) {
     clearAdvanceTimer();
+    setLocalHandledGeneration((current) => {
+      const next = new Map(current);
+      next.set(key, props.waitingRequestsGeneration ?? 0);
+      return next;
+    });
+    props.onWaitingHandled?.(key);
     setSettling({ key, label });
     setError(null);
     setMoved(null);
@@ -764,6 +882,10 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         settlingKey: untrack(settling)?.key ?? null,
         initialized: wasInitialized,
       });
+      for (const removedKey of result.removed) {
+        replyDrafts.delete(removedKey);
+        outgoingDrafts.delete(removedKey);
+      }
       const known = new Set(keys);
       const settlingKey = untrack(settling)?.key ?? null;
       const visible = new Set(map.keys());
@@ -1117,6 +1239,17 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     return true;
   }
 
+  function deckForeground(): boolean {
+    return (
+      props.suspended !== true &&
+      !helpOpen() &&
+      !directoryOpen() &&
+      previewPage() === null &&
+      !isModalOpen() &&
+      isTopShortcutLayer("triage")
+    );
+  }
+
   async function decideApproval(
     entry: AttentionEntry,
     approval: GroupApproval,
@@ -1125,6 +1258,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     outgoingDraft?: OutgoingDraftValues,
   ): Promise<void> {
     const key = attentionId(entry);
+    if (entry.kind !== "approval" || entry.approval.approval !== approval.approval) return;
+    if (currentKey() !== key || !deckForeground()) return;
     takeOver();
     if (!guardWrite(key)) return;
     setBusyKey(key);
@@ -1140,8 +1275,9 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
           (approvalCanLast(entry, approval, props.boards, props.bots, props.account.id) ||
             sharedMachineOwnerFirstUse(approval, computers(), props.account.id)) &&
           lasting;
+      const draftEditable = props.commands.supportsOutgoingDraftEdits?.() ?? false;
       const values =
-        allow && carriesDraft && outgoingDraft !== undefined
+        allow && carriesDraft && outgoingDraft !== undefined && draftEditable
           ? normalizeOutgoingDraftValues(outgoingDraft)
           : undefined;
       const decision = await props.commands.command("approval_decide", {
@@ -1166,6 +1302,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     decision: QuestionDecision,
   ): Promise<void> {
     const key = attentionId(entry);
+    if (entry.kind !== "question" || entry.question.question !== question.question) return;
+    if (currentKey() !== key || !deckForeground()) return;
     takeOver();
     if (!guardWrite(key)) return;
     setBusyKey(key);
@@ -1198,6 +1336,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     setError(null);
     try {
       await run();
+      setCredentialEdit((current) => (current?.key === key ? null : current));
       settleSuccess(key, label);
       props.onChanged();
       return null;
@@ -1430,12 +1569,16 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (hiddenKeys().has(key)) return false;
     if (settling() !== null) {
       const settlingKey = settling()?.key ?? null;
-      if (key !== settlingKey) pendingSelection = key;
+      // Clicking the card that is already in its receipt is not a valid
+      // target: reject it before touching the directory, selection, error, or
+      // preview state so the last valid choice and an open directory stay put.
+      if (key === settlingKey) return false;
+      pendingSelection = key;
       setError(null);
       setFinishPreview(false);
       setPreviewSection(null);
       setDirectoryOpen(false);
-      return key !== settlingKey;
+      return true;
     }
     if (busyKey() !== null || moving()) return false;
     pendingSelection = null;
@@ -2374,6 +2517,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
               onReplyDraftChange={(itemKey, text) => rememberReplyDraft(itemKey, text)}
               outgoingDraft={(itemKey) => outgoingDrafts.get(itemKey)}
               onOutgoingDraftChange={(itemKey, values) => rememberOutgoingDraft(itemKey, values)}
+              onOpenCredential={openCredentialEditor}
               shortcutsEnabled={
                 options.active !== false
                   ? () =>
@@ -2401,348 +2545,396 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   };
 
   return (
-    <Portal>
-      <div
-        class="triage-layer"
-        hidden={props.suspended === true}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerCancel}
-      >
+    <>
+      <Portal>
         <div
-          class={`triage-panel${phone() ? " triage-panel--phone" : ""}`}
-          ref={panel}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby={titleId}
-          data-focus-owner={titleId}
-          tabindex={-1}
-          data-triage-deck
+          class="triage-layer"
+          hidden={props.suspended === true}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerCancel}
         >
-          <h2 id={titleId} class="sr-only">
-            {t("triage.title")}
-          </h2>
-          <Show
-            when={phone()}
-            fallback={
-              <header class="triage__top">
-                <div class="triage__top-lead">
-                  <h2 class="triage__heading">{t("triage.title")}</h2>
-                  <Show when={!showFinish() || visibleOrder().length > 0}>
-                    <span class="triage__progress triage__progress--static">
-                      <span>
-                        {progress().position} / {progress().total}
+          <div
+            class={`triage-panel${phone() ? " triage-panel--phone" : ""}`}
+            ref={panel}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={titleId}
+            data-focus-owner={titleId}
+            tabindex={-1}
+            data-triage-deck
+          >
+            <h2 id={titleId} class="sr-only">
+              {t("triage.title")}
+            </h2>
+            <Show
+              when={phone()}
+              fallback={
+                <header class="triage__top">
+                  <div class="triage__top-lead">
+                    <h2 class="triage__heading">{t("triage.title")}</h2>
+                    <Show when={!showFinish() || visibleOrder().length > 0}>
+                      <span class="triage__progress triage__progress--static">
+                        <span>
+                          {progress().position} / {progress().total}
+                        </span>
                       </span>
-                    </span>
+                    </Show>
+                    <Show when={plusFlash() > 0}>
+                      <span class="triage__plus" role="status">
+                        +{plusFlash()}
+                      </span>
+                    </Show>
+                  </div>
+                  <div class="triage__top-actions">
+                    <button
+                      type="button"
+                      class="triage__help"
+                      aria-label={t("triage.keys.title")}
+                      onClick={openHelp}
+                    >
+                      <span>{t("triage.keys.title")}</span>
+                      <kbd>?</kbd>
+                    </button>
+                    <button
+                      type="button"
+                      class="triage__close"
+                      aria-label={t("common.close")}
+                      onClick={props.onClose}
+                    >
+                      <Icon name="x" size="md" />
+                      <kbd>Esc</kbd>
+                    </button>
+                  </div>
+                  <Show when={!showFinish() || visibleOrder().length > 0}>
+                    <div class="triage__meter" aria-hidden="true">
+                      <i style={{ width: `${progressPercent()}%` }} />
+                    </div>
                   </Show>
-                  <Show when={plusFlash() > 0}>
-                    <span class="triage__plus" role="status">
-                      +{plusFlash()}
-                    </span>
-                  </Show>
-                </div>
-                <div class="triage__top-actions">
+                </header>
+              }
+            >
+              <header class="triage__mtop">
+                <button
+                  type="button"
+                  class="triage__icon-btn"
+                  aria-label={t("common.close")}
+                  onClick={props.onClose}
+                >
+                  <Icon name="x" size="md" />
+                </button>
+                <Show
+                  when={!showFinish() || visibleOrder().length > 0}
+                  fallback={<span class="triage__mtop-title">{t("triage.title")}</span>}
+                >
                   <button
                     type="button"
-                    class="triage__help"
-                    aria-label={t("triage.keys.title")}
-                    onClick={openHelp}
+                    class="triage__progress"
+                    aria-label={progressAria()}
+                    onClick={openQueueDirectory}
                   >
-                    <span>{t("triage.keys.title")}</span>
-                    <kbd>?</kbd>
+                    <span>
+                      {progress().position} / {progress().total}
+                    </span>
+                    <Icon name="chevron-down" size="sm" />
                   </button>
+                </Show>
+                <Show when={plusFlash() > 0}>
+                  <span class="triage__plus" role="status">
+                    +{plusFlash()}
+                  </span>
+                </Show>
+                <Show
+                  when={!showFinish() && currentItem() !== null}
+                  fallback={<span class="triage__full-spacer" aria-hidden="true" />}
+                >
                   <button
                     type="button"
-                    class="triage__close"
-                    aria-label={t("common.close")}
-                    onClick={props.onClose}
+                    class="triage__full-link"
+                    data-triage-full-top
+                    onClick={() => openFullConversationFor(currentItem())}
                   >
-                    <Icon name="x" size="md" />
-                    <kbd>Esc</kbd>
+                    <Icon name="arrow-up-right" size="sm" />
+                    <span>{t("triage.fullChat")}</span>
                   </button>
-                </div>
+                </Show>
                 <Show when={!showFinish() || visibleOrder().length > 0}>
                   <div class="triage__meter" aria-hidden="true">
                     <i style={{ width: `${progressPercent()}%` }} />
                   </div>
                 </Show>
               </header>
-            }
-          >
-            <header class="triage__mtop">
-              <button
-                type="button"
-                class="triage__icon-btn"
-                aria-label={t("common.close")}
-                onClick={props.onClose}
-              >
-                <Icon name="x" size="md" />
-              </button>
-              <Show
-                when={!showFinish() || visibleOrder().length > 0}
-                fallback={<span class="triage__mtop-title">{t("triage.title")}</span>}
-              >
-                <button
-                  type="button"
-                  class="triage__progress"
-                  aria-label={progressAria()}
-                  onClick={openQueueDirectory}
-                >
-                  <span>
-                    {progress().position} / {progress().total}
-                  </span>
-                  <Icon name="chevron-down" size="sm" />
-                </button>
-              </Show>
-              <Show when={plusFlash() > 0}>
-                <span class="triage__plus" role="status">
-                  +{plusFlash()}
-                </span>
-              </Show>
-              <Show
-                when={!showFinish() && currentItem() !== null}
-                fallback={<span class="triage__full-spacer" aria-hidden="true" />}
-              >
-                <button
-                  type="button"
-                  class="triage__full-link"
-                  data-triage-full-top
-                  onClick={() => openFullConversationFor(currentItem())}
-                >
-                  <Icon name="arrow-up-right" size="sm" />
-                  <span>{t("triage.fullChat")}</span>
-                </button>
-              </Show>
-              <Show when={!showFinish() || visibleOrder().length > 0}>
-                <div class="triage__meter" aria-hidden="true">
-                  <i style={{ width: `${progressPercent()}%` }} />
-                </div>
-              </Show>
-            </header>
-          </Show>
-
-          <div class="triage__body">
-            <Show when={!phone() && visibleOrder().length > 0 && !showFinish()}>
-              <aside class="triage__queue" aria-label={t("triage.queue.label")}>
-                {queuePanel(true)}
-              </aside>
             </Show>
-            <div class="triage__focus">
-              <Show when={noticeText()}>
-                {(notice) => (
-                  <p class="triage__notice" role="status">
-                    {notice()}
+
+            <div class="triage__body">
+              <Show when={!phone() && visibleOrder().length > 0 && !showFinish()}>
+                <aside class="triage__queue" aria-label={t("triage.queue.label")}>
+                  {queuePanel(true)}
+                </aside>
+              </Show>
+              <div class="triage__focus">
+                <Show when={noticeText()}>
+                  {(notice) => (
+                    <p class="triage__notice" role="status">
+                      {notice()}
+                    </p>
+                  )}
+                </Show>
+                <Show when={phoneOffline()}>
+                  <p class="triage__offline" role="status">
+                    {t("triage.offline")}
                   </p>
-                )}
-              </Show>
-              <Show when={phoneOffline()}>
-                <p class="triage__offline" role="status">
-                  {t("triage.offline")}
-                </p>
-              </Show>
-              <Show
-                when={showFinish()}
-                fallback={
-                  <div class="triage__deck">
-                    <Show
-                      when={motionItems()}
-                      keyed
-                      fallback={
-                        <div
-                          class={`triage__stage${
-                            drag() !== null ? " triage__slide-host--dragging" : ""
-                          }`}
-                          data-triage-section="waiting"
-                          style={slideStyle()}
-                        >
-                          <Show when={currentKey()} keyed>
-                            {(key) => slideFor(key, {})}
-                          </Show>
-                        </div>
-                      }
-                    >
-                      {(pair) => (
-                        <>
-                          <Show when={pair.outgoing} keyed>
-                            {(key) =>
-                              slideFor(key, {
-                                active: false,
-                                pending: true,
-                                class: "triage__slide-host--outgoing",
-                              })
-                            }
-                          </Show>
-                          <Show when={pair.incoming} keyed>
-                            {(key) =>
-                              slideFor(key, {
-                                active: false,
-                                pending: true,
-                                class: "triage__slide-host--incoming",
-                              })
-                            }
-                          </Show>
-                        </>
-                      )}
-                    </Show>
-                    <footer class="triage__dock">
-                      <Show when={moved()}>
-                        {(state) => (
+                </Show>
+                <Show
+                  when={showFinish()}
+                  fallback={
+                    <div class="triage__deck">
+                      <Show
+                        when={motionItems()}
+                        keyed
+                        fallback={
                           <div
-                            class="triage__receipt"
-                            role="status"
-                            data-triage-moved={state().key}
+                            class={`triage__stage${
+                              drag() !== null ? " triage__slide-host--dragging" : ""
+                            }`}
+                            data-triage-section="waiting"
+                            style={slideStyle()}
                           >
-                            <span>{t("triage.moved")}</span>
-                            <span aria-hidden="true">·</span>
-                            <button type="button" class="triage__link-button" onClick={undoMove}>
-                              {t("triage.undo")}
-                            </button>
+                            <Show when={currentKey()} keyed>
+                              {(key) => slideFor(key, {})}
+                            </Show>
                           </div>
+                        }
+                      >
+                        {(pair) => (
+                          <>
+                            <Show when={pair.outgoing} keyed>
+                              {(key) =>
+                                slideFor(key, {
+                                  active: false,
+                                  pending: true,
+                                  class: "triage__slide-host--outgoing",
+                                })
+                              }
+                            </Show>
+                            <Show when={pair.incoming} keyed>
+                              {(key) =>
+                                slideFor(key, {
+                                  active: false,
+                                  pending: true,
+                                  class: "triage__slide-host--incoming",
+                                })
+                              }
+                            </Show>
+                          </>
                         )}
                       </Show>
-                      <Show when={!phone()}>
-                        <div class="triage__dock-row">
-                          <button
-                            type="button"
-                            class="triage__later"
-                            disabled={!canMoveEnd() || pending()}
-                            onClick={moveCurrentToEnd}
-                          >
-                            <span>{t("triage.later")}</span>
-                            <kbd>S</kbd>
-                          </button>
-                          <span class="triage__hints">
-                            <span>
-                              <kbd>J/K</kbd> {t("triage.hints.switch")}
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            <span>
-                              <kbd>O</kbd> {t("triage.hints.full")}
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            <span>
-                              <kbd>Esc</kbd> {t("triage.hints.exit")}
-                            </span>
-                          </span>
-                        </div>
-                      </Show>
-                      <Show when={phone() && moved() === null && !isReplyItem(currentItem())}>
-                        <Show when={canMoveEnd()}>
-                          <p class="triage__swipe-hint">{t("triage.swipeSkip")}</p>
+                      <footer class="triage__dock">
+                        <Show when={moved()}>
+                          {(state) => (
+                            <div
+                              class="triage__receipt"
+                              role="status"
+                              data-triage-moved={state().key}
+                            >
+                              <span>{t("triage.moved")}</span>
+                              <span aria-hidden="true">·</span>
+                              <button type="button" class="triage__link-button" onClick={undoMove}>
+                                {t("triage.undo")}
+                              </button>
+                            </div>
+                          )}
                         </Show>
-                      </Show>
-                    </footer>
-                  </div>
-                }
-              >
-                {finishCard()}
-              </Show>
+                        <Show when={!phone()}>
+                          <div class="triage__dock-row">
+                            <button
+                              type="button"
+                              class="triage__later"
+                              disabled={!canMoveEnd() || pending()}
+                              onClick={moveCurrentToEnd}
+                            >
+                              <span>{t("triage.later")}</span>
+                              <kbd>S</kbd>
+                            </button>
+                            <span class="triage__hints">
+                              <span>
+                                <kbd>J/K</kbd> {t("triage.hints.switch")}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>
+                                <kbd>O</kbd> {t("triage.hints.full")}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>
+                                <kbd>Esc</kbd> {t("triage.hints.exit")}
+                              </span>
+                            </span>
+                          </div>
+                        </Show>
+                        <Show when={phone() && moved() === null && !isReplyItem(currentItem())}>
+                          <Show when={canMoveEnd()}>
+                            <p class="triage__swipe-hint">{t("triage.swipeSkip")}</p>
+                          </Show>
+                        </Show>
+                      </footer>
+                    </div>
+                  }
+                >
+                  {finishCard()}
+                </Show>
+              </div>
             </div>
+
+            <Show when={directoryOpen()}>
+              <DialogShell
+                title={t("triage.title")}
+                closeLabel={t("common.close")}
+                size="md"
+                restoreFocus={() => restoreDeckDialogFocus()}
+                onClose={() => setDirectoryOpen(false)}
+              >
+                <div class="triage__directory">{queuePanel(true)}</div>
+              </DialogShell>
+            </Show>
+
+            <Show when={helpOpen()}>
+              <DialogShell
+                title={t("triage.keys.title")}
+                closeLabel={t("common.close")}
+                size="sm"
+                restoreFocus={() => restoreDeckDialogFocus()}
+                onClose={() => setHelpOpen(false)}
+              >
+                <dl class="triage__keys">
+                  <div class="triage__key-row">
+                    <dt>{t("triage.keys.queue")}</dt>
+                    <dd>
+                      <kbd>Ctrl / ⌘ + J</kbd>
+                    </dd>
+                  </div>
+                  <div class="triage__key-row">
+                    <dt>{t("triage.keys.nextPrev")}</dt>
+                    <dd>
+                      <kbd>J / K</kbd>
+                    </dd>
+                  </div>
+                  <div class="triage__key-row">
+                    <dt>{t("triage.keys.moveEnd")}</dt>
+                    <dd>
+                      <kbd>S</kbd>
+                    </dd>
+                  </div>
+                  <div class="triage__key-row">
+                    <dt>{t("triage.keys.full")}</dt>
+                    <dd>
+                      <kbd>O</kbd>
+                    </dd>
+                  </div>
+                  <div class="triage__key-row">
+                    <dt>{t("triage.keys.reply")}</dt>
+                    <dd>
+                      <kbd>R</kbd>
+                    </dd>
+                  </div>
+                  <div class="triage__key-row">
+                    <dt>{t("triage.keys.select")}</dt>
+                    <dd>
+                      <kbd>A–F</kbd>
+                    </dd>
+                  </div>
+                  <div class="triage__key-row">
+                    <dt>{t("triage.keys.submit")}</dt>
+                    <dd>
+                      <kbd>Ctrl / ⌘ + Enter</kbd>
+                    </dd>
+                  </div>
+                  <div class="triage__key-row">
+                    <dt>{t("triage.keys.enter")}</dt>
+                    <dd>
+                      <kbd>Enter</kbd>
+                    </dd>
+                  </div>
+                  <div class="triage__key-row">
+                    <dt>{t("triage.keys.escape")}</dt>
+                    <dd>
+                      <kbd>Esc</kbd>
+                    </dd>
+                  </div>
+                </dl>
+              </DialogShell>
+            </Show>
+
+            <Show when={previewPage()}>
+              {(page) => (
+                <Loading fallback={null}>
+                  <PageViewer
+                    page={page()}
+                    commands={props.commands}
+                    account={props.account}
+                    users={props.users ?? []}
+                    groups={props.groups ?? []}
+                    boards={props.boards}
+                    soloLocal={props.soloLocal}
+                    publicPagesEnabled={props.publicPagesEnabled}
+                    pageEvents={props.pageEvents ?? 0}
+                    onClose={() => {
+                      setPreviewPage(null);
+                    }}
+                  />
+                </Loading>
+              )}
+            </Show>
           </div>
-
-          <Show when={directoryOpen()}>
-            <DialogShell
-              title={t("triage.title")}
-              closeLabel={t("common.close")}
-              size="md"
-              restoreFocus={() => restoreDeckDialogFocus()}
-              onClose={() => setDirectoryOpen(false)}
-            >
-              <div class="triage__directory">{queuePanel(true)}</div>
-            </DialogShell>
-          </Show>
-
-          <Show when={helpOpen()}>
-            <DialogShell
-              title={t("triage.keys.title")}
-              closeLabel={t("common.close")}
-              size="sm"
-              restoreFocus={() => restoreDeckDialogFocus()}
-              onClose={() => setHelpOpen(false)}
-            >
-              <dl class="triage__keys">
-                <div class="triage__key-row">
-                  <dt>{t("triage.keys.queue")}</dt>
-                  <dd>
-                    <kbd>Ctrl / ⌘ + J</kbd>
-                  </dd>
-                </div>
-                <div class="triage__key-row">
-                  <dt>{t("triage.keys.nextPrev")}</dt>
-                  <dd>
-                    <kbd>J / K</kbd>
-                  </dd>
-                </div>
-                <div class="triage__key-row">
-                  <dt>{t("triage.keys.moveEnd")}</dt>
-                  <dd>
-                    <kbd>S</kbd>
-                  </dd>
-                </div>
-                <div class="triage__key-row">
-                  <dt>{t("triage.keys.full")}</dt>
-                  <dd>
-                    <kbd>O</kbd>
-                  </dd>
-                </div>
-                <div class="triage__key-row">
-                  <dt>{t("triage.keys.reply")}</dt>
-                  <dd>
-                    <kbd>R</kbd>
-                  </dd>
-                </div>
-                <div class="triage__key-row">
-                  <dt>{t("triage.keys.select")}</dt>
-                  <dd>
-                    <kbd>A–F</kbd>
-                  </dd>
-                </div>
-                <div class="triage__key-row">
-                  <dt>{t("triage.keys.submit")}</dt>
-                  <dd>
-                    <kbd>Ctrl / ⌘ + Enter</kbd>
-                  </dd>
-                </div>
-                <div class="triage__key-row">
-                  <dt>{t("triage.keys.enter")}</dt>
-                  <dd>
-                    <kbd>Enter</kbd>
-                  </dd>
-                </div>
-                <div class="triage__key-row">
-                  <dt>{t("triage.keys.escape")}</dt>
-                  <dd>
-                    <kbd>Esc</kbd>
-                  </dd>
-                </div>
-              </dl>
-            </DialogShell>
-          </Show>
-
-          <Show when={previewPage()}>
-            {(page) => (
-              <Loading fallback={null}>
-                <PageViewer
-                  page={page()}
-                  commands={props.commands}
-                  account={props.account}
-                  users={props.users ?? []}
-                  groups={props.groups ?? []}
-                  boards={props.boards}
-                  soloLocal={props.soloLocal}
-                  publicPagesEnabled={props.publicPagesEnabled}
-                  pageEvents={props.pageEvents ?? 0}
-                  onClose={() => {
-                    setPreviewPage(null);
-                  }}
-                />
-              </Loading>
-            )}
-          </Show>
         </div>
-      </div>
-    </Portal>
+      </Portal>
+      <Show when={credentialEdit()}>
+        {(session) => (
+          <CredentialDialog
+            request={session().request}
+            botName={session().botName}
+            botPicture={session().botPicture}
+            entries={props.vaultEntries}
+            pending={busyKey() === session().key}
+            offline={offline()}
+            paused={hiddenKeys().has(session().key)}
+            restoreFocus={() => {
+              if (credentialTrigger?.isConnected) return credentialTrigger;
+              if (credentialReturnKey !== null) {
+                const card = panel?.querySelector<HTMLElement>(
+                  `[data-triage-card="${credentialReturnKey}"]`,
+                );
+                if (card !== undefined && card !== null) return card;
+              }
+              return panel;
+            }}
+            onTakeOver={takeOver}
+            onClose={() => setCredentialEdit(null)}
+            onSave={(request, submission) => {
+              const entry = credentialDialog()?.item?.entry;
+              if (entry?.kind !== "credential" || entry.request.request !== request.request) {
+                return Promise.resolve(null);
+              }
+              return actions.saveCredential(entry, request, submission);
+            }}
+            onGrant={(request, entryId, persistent) => {
+              const entry = credentialDialog()?.item?.entry;
+              if (entry?.kind !== "credential" || entry.request.request !== request.request) {
+                return Promise.resolve(null);
+              }
+              return actions.grantCredential(entry, request, entryId, persistent);
+            }}
+            onDecline={(request) => {
+              const entry = credentialDialog()?.item?.entry;
+              if (entry?.kind !== "credential" || entry.request.request !== request.request) {
+                return Promise.resolve(null);
+              }
+              return actions.declineCredential(entry, request);
+            }}
+          />
+        )}
+      </Show>
+    </>
   );
 }
 

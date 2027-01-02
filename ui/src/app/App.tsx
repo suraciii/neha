@@ -2689,6 +2689,16 @@ export default function App() {
                                 notificationMuteCurrent={notificationMuteCurrent}
                                 waitingRequests={chatRuntime.waitingRequests()}
                                 waitingRequestsAuthoritative={chatRuntime.waitingRequestsAuthoritative()}
+                                waitingRequestsGeneration={chatState.attentionGeneration}
+                                waitingRequestsReconciled={true}
+                                onWaitingHandled={(key) => {
+                                  setChatState((draft) => {
+                                    draft.attentionLocalHandled = {
+                                      ...draft.attentionLocalHandled,
+                                      [key]: draft.attentionGeneration,
+                                    };
+                                  });
+                                }}
                                 tasks={boards.tasks()}
                                 pageEvents={pageEvents()}
                                 soloLocal={soloLocal()}

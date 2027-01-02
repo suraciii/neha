@@ -33,6 +33,7 @@ import {
   summarizeFormAnswer,
   summarizeMultiAnswer,
 } from "../model/questionCard";
+import { isQuestionForeground, registerQuestionShortcut } from "./questionShortcuts";
 import "./ApprovalCard.css";
 
 interface QuestionCardProps {
@@ -86,21 +87,6 @@ const optionLetter = (index: number) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[index] ?? S
 // refused send (a role change or an answer/expiry race) waits this long.
 const COMMIT_FALLBACK_MS = 2_000;
 
-// One document keydown listener per mounted Card lets A–F choose and
-// Cmd/Ctrl+Enter send while the Card is the answerable one. Cards that wait at
-// the same time (a Board request list) only answer letter keys when focus is
-// inside them or when they are the sole answerable Card.
-const activeCards = new Set<symbol>();
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false;
-  if (target instanceof HTMLElement && target.isContentEditable) return true;
-  return (
-    target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])") !==
-    null
-  );
-}
-
 export default function QuestionCard(props: QuestionCardProps) {
   const input = createMemo(() => readQuestionInput(props.question.input));
   const mode = createMemo<QuestionMode>(() => questionMode(input()));
@@ -126,7 +112,8 @@ export default function QuestionCard(props: QuestionCardProps) {
   const [pendingOption, setPendingOption] = createSignal<number | null>(null);
   // A draft restored by the host is not a submission the reader confirmed in
   // this card instance. Any explicit choice or edit takes the card over first.
-  const [owned, setOwned] = createSignal(false);
+  const [owned, setOwned] = createSignal(false, { ownedWrite: true });
+  const [mounted, setMounted] = createSignal(false, { ownedWrite: true });
   let commitFallback: ReturnType<typeof setTimeout> | undefined;
   let textField: HTMLTextAreaElement | undefined;
   let cardEl: HTMLElement | undefined;
@@ -171,6 +158,18 @@ export default function QuestionCard(props: QuestionCardProps) {
   const skipped = () =>
     props.question.expired !== true && props.question.decision?.kind === "skipped";
   const waiting = () => !answered() && !skipped() && !props.question.expired && !props.closed;
+  // Registration, key reception, and the final submission all re-check this
+  // same predicate: the card is mounted, visible in the top interactive layer,
+  // answerable now, and its host allows shortcuts.
+  const dispatchable = () =>
+    mounted() &&
+    cardEl !== undefined &&
+    props.inactive !== true &&
+    waiting() &&
+    mine() &&
+    !busy() &&
+    (props.shortcutsEnabled === undefined || props.shortcutsEnabled()) &&
+    isQuestionForeground(cardEl);
   // The Card's head names the Question. A Message that carries no words of its
   // own falls back to the Question's recorded input; with neither, the head
   // renders no empty heading.
@@ -228,7 +227,7 @@ export default function QuestionCard(props: QuestionCardProps) {
     return optionLetter(decision.option);
   };
   const answer = (decision: QuestionDecisionView) => {
-    if (!mine() || !waiting() || busy()) return;
+    if (!mine() || !waiting() || busy() || !dispatchable()) return;
     takeOver();
     setPendingOption(null);
     props.onDecide(props.question, decision);
@@ -239,7 +238,7 @@ export default function QuestionCard(props: QuestionCardProps) {
   // is not marked as a toggle (`aria-pressed` stays absent in one-tap mode);
   // `pendingOption` marks the tapped row while the decision is in flight.
   const submitChoice = (index: number) => {
-    if (!mine() || !waiting() || busy()) return;
+    if (!mine() || !waiting() || busy() || !dispatchable()) return;
     const label = options()[index];
     if (label === undefined) return;
     takeOver();
@@ -322,7 +321,12 @@ export default function QuestionCard(props: QuestionCardProps) {
     return option() !== null || text().trim() !== "";
   };
   const canSubmit = () =>
-    mine() && waiting() && !busy() && hasAnswer() && (!ownershipRequired() || owned());
+    mine() &&
+    waiting() &&
+    !busy() &&
+    dispatchable() &&
+    hasAnswer() &&
+    (!ownershipRequired() || owned());
 
   const submitAnswer = () => {
     if (!canSubmit()) return;
@@ -363,31 +367,34 @@ export default function QuestionCard(props: QuestionCardProps) {
     submitAnswer();
   };
 
-  function onKeyDown(event: KeyboardEvent) {
-    if (props.inactive === true) return;
-    if (props.shortcutsEnabled !== undefined && !props.shortcutsEnabled()) return;
-    if (!waiting() || !mine() || busy()) return;
+  function onShortcut(event: KeyboardEvent, inside: boolean) {
+    if (!dispatchable()) return;
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat)
       return;
     const target = event.target;
-    const inside = cardEl !== undefined && target instanceof Node && cardEl.contains(target);
-    const typing = isTypingTarget(target);
-    const soleActive = activeCards.size === 1;
+    const typing =
+      target instanceof Element &&
+      (target instanceof HTMLElement && target.isContentEditable
+        ? true
+        : target.closest(
+            "input, textarea, select, [contenteditable]:not([contenteditable='false'])",
+          ) !== null);
     const mod = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
     if (mod && event.key === "Enter") {
-      if ((typing && !inside) || (!inside && !soleActive)) return;
+      if (typing && !inside) return;
       if (!hasAnswer()) return;
+      if (!dispatchable()) return;
       event.preventDefault();
       submitAnswer();
       return;
     }
     if (typing || event.ctrlKey || event.metaKey || event.altKey) return;
     if (isForm() || !hasOptions()) return;
-    if (!inside && !soleActive) return;
     const key = event.key.toLowerCase();
     if (key.length !== 1 || key < "a" || key > "f") return;
     const index = key.charCodeAt(0) - 97;
     if (index >= options().length) return;
+    if (!dispatchable()) return;
     event.preventDefault();
     if (mode() === "multi") togglePicked(index);
     else {
@@ -490,6 +497,7 @@ export default function QuestionCard(props: QuestionCardProps) {
     const minutes = Math.ceil((new Date(deadline).getTime() - Date.now()) / 60_000);
     return Math.max(0, minutes);
   };
+  const needsTakeover = () => ownershipRequired() && !owned() && hasAnswer() && waiting() && mine();
 
   createEffect(
     () => ({
@@ -500,14 +508,6 @@ export default function QuestionCard(props: QuestionCardProps) {
     }),
     (draft) => {
       props.onDraftChange?.(draft);
-    },
-  );
-
-  createEffect(
-    () => waiting() && mine() && !busy() && props.inactive !== true,
-    (active) => {
-      if (active) activeCards.add(token);
-      else activeCards.delete(token);
     },
   );
 
@@ -530,10 +530,15 @@ export default function QuestionCard(props: QuestionCardProps) {
     },
   );
 
-  document.addEventListener("keydown", onKeyDown);
+  const unregisterShortcut = registerQuestionShortcut({
+    token,
+    element: () => cardEl,
+    active: dispatchable,
+    handle: onShortcut,
+  });
   onCleanup(() => {
-    activeCards.delete(token);
-    document.removeEventListener("keydown", onKeyDown);
+    setMounted(false);
+    unregisterShortcut();
     clearTimeout(commitFallback);
   });
 
@@ -541,6 +546,7 @@ export default function QuestionCard(props: QuestionCardProps) {
     <article
       ref={(element) => {
         cardEl = element;
+        setMounted(true);
       }}
       class={`approval question${props.embedded ? " question--embedded" : ""}`}
       aria-live="polite"
@@ -617,6 +623,11 @@ export default function QuestionCard(props: QuestionCardProps) {
         </p>
       </Show>
       <Show when={waiting() && mine()}>
+        <Show when={needsTakeover()}>
+          <p class="question__restore-hint" role="status">
+            {t("chat.question.restoreHint")}
+          </p>
+        </Show>
         <form class="question__form" onSubmit={send}>
           <Show when={isForm()}>
             <p class="question__hint">{t("chat.question.partialHint")}</p>

@@ -446,7 +446,25 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
             ? 0
             : null;
         draft.attentionProjectionRevision = projectionRevision;
-        draft.attentionGeneration += 1;
+        const previousGeneration = draft.attentionGeneration;
+        const nextGeneration = previousGeneration + 1;
+        // Reconcile local successes by the new list's original members: a
+        // request still named by the new projection is still contained in its
+        // explicit total and stays deducted; one the new projection dropped
+        // lets the explicit total take over without a second deduction.
+        const memberKeys = new Set<string>([
+          ...items.map((item) => item.id),
+          ...(attention.summons ?? []).map((summon) => `summon:${summon.summon}`),
+          ...(attention.task_requests ?? []).map((request) => `task:${request.task}`),
+        ]);
+        const nextHandled: Record<string, number> = {};
+        for (const [key, generation] of Object.entries(draft.attentionLocalHandled ?? {})) {
+          if (generation === previousGeneration && memberKeys.has(key)) {
+            nextHandled[key] = nextGeneration;
+          }
+        }
+        draft.attentionGeneration = nextGeneration;
+        draft.attentionLocalHandled = nextHandled;
         // The Local Computers the Space says need attention, if any. An older
         // Space omits the field and the page treats it as none.
         draft.computerUpdates = attention.computer_updates ?? [];

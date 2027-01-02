@@ -302,6 +302,11 @@ export interface ChatState {
   // returned across a reconnect waits for this to move before judging the new
   // projection, so pre-disconnect cache never consumes the return.
   attentionGeneration: number;
+  // Request keys this client answered locally in the current attention
+  // generation, keyed by the generation that still includes them in its
+  // explicit total. A newer applied projection clears this so its explicit
+  // count takes over without a second deduction.
+  attentionLocalHandled: Record<string, number>;
   // Whether this Space answers the new attention fields. New Spaces omit a zero
   // waiting_requests, so this tells that zero apart from an older Space.
   attentionWaitingRequestsSupported: boolean;
@@ -426,6 +431,7 @@ export function emptyChatState(): ChatState {
     attentionWaitingRequests: null,
     attentionProjectionRevision: 0,
     attentionGeneration: 0,
+    attentionLocalHandled: {},
     attentionWaitingRequestsSupported: false,
     handledSummons: {},
     recentOutcomes: [],
