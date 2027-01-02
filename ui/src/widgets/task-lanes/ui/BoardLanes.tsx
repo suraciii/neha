@@ -11,8 +11,14 @@ import {
   untrack,
 } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
-import type { Account, Bot, BotPicture, Commands, TaskView } from "@/shared/api";
+import type { Account, Bot, BotPicture, Commands, TaskView, WorkPlanSummary } from "@/shared/api";
 import { locale, type MessageKey, t } from "@/shared/i18n";
+import {
+  isTerminalTaskState,
+  type WorkProgressState,
+  workProgressEntryVisible,
+  workProgressStateOf,
+} from "@/shared/lib/chat";
 import { botDisplayName } from "@/shared/lib/computers";
 import {
   BOARD_TASK_LANES,
@@ -61,6 +67,7 @@ import FilterChip from "@/shared/ui/FilterChip";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
+import { WorkProgressCardRow } from "@/shared/ui/WorkProgress";
 import { type TaskMenuSource, taskMenuActionCount } from "../model/taskMenu";
 import TaskCardMenu from "./TaskCardMenu";
 import "./BoardLanes.css";
@@ -110,6 +117,8 @@ interface BoardTaskLanesProps {
   // failed | idle` + last Thread activity). Returning `null` keeps the card
   // quiet while live signals are still loading.
   liveOf?: (task: TaskView) => TaskLiveInfo | null;
+  // Optional live work-progress summary lookup, preferring the shared store.
+  workPlanOf?: (task: TaskView) => WorkPlanSummary | null;
   // One reliable, already-authorized attachment hint; never a guess.
   attachmentOf?: (task: TaskView) => BoardTaskAttachment | null;
   // The All Tasks overview names each card's source instead of its labels; a
@@ -1727,6 +1736,56 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     return { kind: "working", text: null, missingSignal: false };
   }
 
+  function progressSummaryOf(task: TaskView): WorkPlanSummary | null {
+    return props.workPlanOf !== undefined
+      ? props.workPlanOf(task)
+      : (task.work_plan_summary ?? null);
+  }
+
+  function progressStateOf(task: TaskView): WorkProgressState {
+    const live = props.liveOf !== undefined ? props.liveOf(task) : null;
+    return workProgressStateOf({
+      surface: "task",
+      taskState: task.state,
+      archived: task.archived_at != null,
+      chatStatus:
+        live?.activity === "waiting"
+          ? "waiting"
+          : live?.activity === "failed"
+            ? "failed"
+            : live?.activity === "running"
+              ? "working"
+              : undefined,
+      activeRun: task.active_run !== null || live?.activity === "running",
+    });
+  }
+
+  function progressVisibleOf(task: TaskView): boolean {
+    const summary = progressSummaryOf(task);
+    return (
+      summary !== null &&
+      workProgressEntryVisible({
+        summary,
+        state: progressStateOf(task),
+        terminal: task.archived_at != null || isTerminalTaskState(task.state),
+      })
+    );
+  }
+
+  const ProgressRow = (row: { task: TaskView }) => (
+    <Show when={progressSummaryOf(row.task)}>
+      {(summary) => (
+        <Show when={progressVisibleOf(row.task)}>
+          <WorkProgressCardRow
+            summary={summary()}
+            state={progressStateOf(row.task)}
+            class="board-lanes__progress"
+          />
+        </Show>
+      )}
+    </Show>
+  );
+
   function prerequisiteText(task: TaskView): string | null {
     const opens = openNeeds(task, byTask());
     const unknown = unknownNeeds(task, byTask());
@@ -2022,6 +2081,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
             <span class="board-lanes__card-name">{title()}</span>
           </Show>
         </Show>
+        <ProgressRow task={card.task} />
         <Show when={hits().length > 0}>
           <span class="board-lanes__labels">
             <For each={hits().slice(0, 2)}>
@@ -2171,6 +2231,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                   </span>
                 )}
               </Show>
+              <ProgressRow task={card.task} />
             </span>
             <span class="board-lanes__card-meta" data-task-meta>
               <TaskPerson task={card.task} />

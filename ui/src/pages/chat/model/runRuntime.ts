@@ -8,8 +8,6 @@ import type {
   Commands,
   Conversation,
   Message,
-  PlanEntry,
-  PlanRead,
   RunActivity,
   RunView,
   ScreenIntent,
@@ -120,10 +118,6 @@ export interface RunDeps {
   >;
   isSubagentRun(run: string | null | undefined): boolean;
   forgetSubagentRun(run: string): void;
-  planOf(run: string): PlanEntry[];
-  beginPlanRead(run: string): PlanRead;
-  applyPlanRead(entries: PlanEntry[], sent: PlanRead): void;
-  forgetPlan(run: string): void;
   cachedActionIntent?: (run: string, action: string) => ScreenIntent | null;
   noteDesktopRefusal?: (run: string, computer: string) => void;
   recordProcessLabel?: (run: string, session: string, label: string | null) => void;
@@ -153,7 +147,6 @@ export interface RunDeps {
   retireThreadStopped(run: string, threadId?: string | null): void;
   activity(): RunActivity | null;
   stoppedActivity(): RunActivity | null;
-  plans(): Record<string, PlanEntry[]>;
   groupActivities(): Record<string, RunActivity>;
   setGroupActivities: Setter<Record<string, RunActivity>>;
   updateGroupActivity(
@@ -204,7 +197,6 @@ export function createRunRuntime(deps: RunDeps) {
     string,
     {
       promise: Promise<RunView>;
-      planRead: PlanRead;
       owner: "restore" | "reconcile";
       previewRevision: number;
     }
@@ -223,10 +215,9 @@ export function createRunRuntime(deps: RunDeps) {
   function readRun(key: string, run: string, owner: "restore" | "reconcile") {
     const existing = runReads.get(key);
     if (existing) return owner === "restore" ? existing : null;
-    const planRead = deps.beginPlanRead(run);
     const previewRevision = deps.windowPreviewRevision?.(run) ?? 0;
     const promise = deps.commands.command("run_show", { run }, 10_000);
-    const entry = { promise, planRead, owner, previewRevision };
+    const entry = { promise, owner, previewRevision };
     runReads.set(key, entry);
     // Remove the settled read before its awaiters continue. A terminal
     // restoreRun may immediately refresh the Chat, whose reconciliation must
@@ -349,7 +340,6 @@ export function createRunRuntime(deps: RunDeps) {
       bot: deps.registry.botOf(run) ?? null,
       step: 0,
       actions: [],
-      plan: deps.planOf(run),
       files: [],
       error: null,
       usage: deps.acceptedUsage(run),
@@ -385,8 +375,6 @@ export function createRunRuntime(deps: RunDeps) {
     // The Chat works on this Run now, whatever else it holds.
     const chat = deps.activeConversation();
     if (chat) deps.holdChatRun(chat.id, run, step);
-    // A plan the page already heard about belongs to the card from its first
-    // render, so reopening a Run on screen does not flash an empty plan.
     const initial = initialActivity(run, at ?? null);
     // A Run that already has a live card keeps what it did: taking over the
     // working predecessor must not blank its steps and actions.
@@ -597,11 +585,6 @@ export function createRunRuntime(deps: RunDeps) {
     const wasQueued = chat !== null && deps.chat.runs[chat.id]?.active[run] === "queued";
     endRun(chat?.id, run, outcome);
     forgetRunAttention(deps.setChatState, run);
-    // The plan belongs to the Run and goes with it. A failed card keeps the copy
-    // it already showed, so the page reads the map's last word before forgetting
-    // the entry.
-    const plan = deps.planOf(run);
-    deps.forgetPlan(run);
     deps.forgetRunProcessLabels?.(run);
     if (!wasFollowing) return;
     if (deps.chat.activeGroup && !outcome.failed) {
@@ -619,7 +602,7 @@ export function createRunRuntime(deps: RunDeps) {
     deps.updateChat({ queue: null });
     const stoppedRow =
       outcome.stopped && outcome.userStopped
-        ? attachState(stopActivity(groupRun ? stoppedSource : current, run, plan, usage))
+        ? attachState(stopActivity(groupRun ? stoppedSource : current, run, usage))
         : null;
     // A 1:1 Chat keeps working on any remaining live main Run after the Run
     // the page followed ends. Taking it over replaces an empty finished row,
@@ -638,14 +621,10 @@ export function createRunRuntime(deps: RunDeps) {
     // its reply Message in place.
     if (outcome.failed) {
       deps.setActivity(
-        attachState(
-          failActivity(current, run, outcome.error, plan, usage, outcome.errorCode ?? null),
-        ),
+        attachState(failActivity(current, run, outcome.error, usage, outcome.errorCode ?? null)),
       );
       deps.updateGroupActivity(run, (known) =>
-        attachState(
-          failActivity(known, run, outcome.error, plan, usage, outcome.errorCode ?? null),
-        ),
+        attachState(failActivity(known, run, outcome.error, usage, outcome.errorCode ?? null)),
       );
     } else if (outcome.stopped) {
       if (!yieldedRuns.delete(run)) {
@@ -665,7 +644,7 @@ export function createRunRuntime(deps: RunDeps) {
             }
           }
         } else {
-          const row = stoppedRow ?? attachState(stopActivity(current, run, plan, usage));
+          const row = stoppedRow ?? attachState(stopActivity(current, run, usage));
           const chatId = chat?.id ?? deps.activeId();
           if (chatId !== null) {
             recordStoppedRow(chatId, run, row, false, false, null, wasQueued);
@@ -709,18 +688,16 @@ export function createRunRuntime(deps: RunDeps) {
     }
   }
 
-  function applyRunView(view: RunView, sent?: PlanRead, previewRevisionAtRequest?: number) {
+  function applyRunView(view: RunView, previewRevisionAtRequest?: number) {
     if (view.subagent) deps.registry.markSubagent?.(view.id);
     deps.registry.noteRunContext?.(view.id, view.origin);
     if (deps.isBackgroundRun(view.id) || view.subagent) {
       if (expectedRun === view.id) expectRun(null);
-      deps.forgetPlan(view.id);
       return;
     }
     if (view.quiet) {
       quietRuns.add(view.id);
       if (expectedRun === view.id) expectRun(null);
-      deps.forgetPlan(view.id);
       return;
     }
     if (settledRuns.has(view.id)) return;
@@ -749,7 +726,6 @@ export function createRunRuntime(deps: RunDeps) {
       restoreActivity(
         view,
         view.status === "failed" ? (view.error ?? null) : null,
-        sent,
         previewRevisionAtRequest,
         adopted,
       );
@@ -758,7 +734,6 @@ export function createRunRuntime(deps: RunDeps) {
   function restoreActivity(
     view: RunView,
     error: string | null = null,
-    sent?: PlanRead,
     previewRevisionAtRequest?: number,
     adopted: UsageAdoption = deps.runUsage.adopt(view.id, view.usage_seq, view.usage),
   ) {
@@ -853,14 +828,9 @@ export function createRunRuntime(deps: RunDeps) {
         ...(sources.length > 0 ? { sources } : {}),
       };
     });
-    // An unfinished Run's plan also fills the Chat list badge, so its read
-    // adopts the list unless a newer word or read landed in the meantime. A
-    // finished Run's card reads this answer itself.
-    if (sent && isUnfinished(view.status)) deps.applyPlanRead(view.plan ?? [], sent);
-    const plan = deps.plans()[view.id] ?? view.plan ?? [];
     // A Run that failed before its first step has no steps and no actions to
-    // restore, but it still has its plan and its reason to show. A stopped Run
-    // shows its row even when it did nothing at all.
+    // restore, but it still has its reason to show. A stopped Run shows its
+    // row even when it did nothing at all.
     const stopped = view.status === "cancelled";
     if (
       steps.length === 0 &&
@@ -868,7 +838,6 @@ export function createRunRuntime(deps: RunDeps) {
       webActivities.length === 0 &&
       !error &&
       !errorCode &&
-      plan.length === 0 &&
       !stopped &&
       !hasUsage(usage)
     ) {
@@ -920,7 +889,6 @@ export function createRunRuntime(deps: RunDeps) {
           : mine?.webActivities
             ? { webActivities: mine.webActivities }
             : {}),
-        plan: plan.map((entry) => ({ ...entry })),
         files: mine ? mine.files : [],
         error: error ?? mine?.error ?? null,
         ...(view.status === "failed"
@@ -971,7 +939,7 @@ export function createRunRuntime(deps: RunDeps) {
           ? deps.activity()
           : (previous ??
             (deps.stoppedActivity()?.run === run ? deps.stoppedActivity() : deps.activity()));
-      const row = attachState(stopActivity(source, run, deps.planOf(run), usage));
+      const row = attachState(stopActivity(source, run, usage));
       if (groupRun) {
         if (outcome.userStopped) {
           recordStoppedRow(
@@ -1005,28 +973,10 @@ export function createRunRuntime(deps: RunDeps) {
       projectRuns(deps.chat, chat, deps.isSubagentRun) === "failed"
     ) {
       deps.setActivity((current) =>
-        attachState(
-          failActivity(
-            current,
-            run,
-            outcome.error,
-            deps.planOf(run),
-            usage,
-            outcome.errorCode ?? null,
-          ),
-        ),
+        attachState(failActivity(current, run, outcome.error, usage, outcome.errorCode ?? null)),
       );
       deps.updateGroupActivity(run, (current) =>
-        attachState(
-          failActivity(
-            current,
-            run,
-            outcome.error,
-            deps.planOf(run),
-            usage,
-            outcome.errorCode ?? null,
-          ),
-        ),
+        attachState(failActivity(current, run, outcome.error, usage, outcome.errorCode ?? null)),
       );
     }
   }
@@ -1102,7 +1052,6 @@ export function createRunRuntime(deps: RunDeps) {
           },
           usage,
         );
-        deps.forgetPlan(run);
       }
       deps.queueRefresh();
       return true;
@@ -1121,7 +1070,6 @@ export function createRunRuntime(deps: RunDeps) {
           } else {
             settledRuns.add(run);
             endRun(chatId, run, { failed: false, stopped: false, error: null });
-            deps.forgetPlan(run);
           }
           deps.queueRefresh();
           deps.queueCalibrate();
@@ -1139,12 +1087,11 @@ export function createRunRuntime(deps: RunDeps) {
   async function refreshRunPlace(run: string) {
     if (!isFollowing(run) || settledRuns.has(run)) return;
     const generation = deps.epochs.run();
-    const sent = deps.beginPlanRead(run);
     const previewRevision = deps.windowPreviewRevision?.(run) ?? 0;
     try {
       const view = await deps.commands.command("run_show", { run }, 10_000);
       if (generation !== deps.epochs.run() || !isFollowing(run)) return;
-      applyRunView(view, sent, previewRevision);
+      applyRunView(view, previewRevision);
       if (view.status !== "queued" && view.status !== "running") deps.queueRefresh();
     } catch {
       // A Run that is gone leaves the finish event to settle the Chat.
@@ -1195,7 +1142,7 @@ export function createRunRuntime(deps: RunDeps) {
     const sent = followVersion;
     const read = readRun(`${generation}:${sent}:${run}`, run, "restore");
     if (!read) return false;
-    const { promise, planRead, previewRevision } = read;
+    const { promise, previewRevision } = read;
     let supersede!: () => void;
     const changed = new Promise<"superseded">((resolve) => {
       supersede = () => resolve("superseded");
@@ -1227,22 +1174,19 @@ export function createRunRuntime(deps: RunDeps) {
             settledRuns.add(run);
             endRun(chat.id, run, outcome);
             forgetRunAttention(deps.setChatState, run);
-            deps.forgetPlan(run);
           }
         }
       }
       if (view.quiet) {
         quietRuns.add(run);
         if (expectedRun === run) expectRun(null);
-        deps.forgetPlan(run);
         return true;
       }
-      if (holds) applyRunView(view, planRead, previewRevision);
+      if (holds) applyRunView(view, previewRevision);
       else
         restoreActivity(
           view,
           view.status === "failed" ? (view.error ?? null) : null,
-          planRead,
           previewRevision,
         );
       // A Run that answered is over: the Chat reads the record again for the
@@ -1288,7 +1232,7 @@ export function createRunRuntime(deps: RunDeps) {
     const sent = followVersion;
     const read = readRun(`${generation}:${sent}:${run}`, run, "reconcile");
     if (!read) return;
-    const { promise, planRead, previewRevision } = read;
+    const { promise, previewRevision } = read;
     try {
       const view = await promise;
       if (!isCurrentChat(chat, generation)) return;
@@ -1296,7 +1240,7 @@ export function createRunRuntime(deps: RunDeps) {
       if (followVersion !== sent) return;
       if (expectedRun !== run) return;
       if (followed && followed.run !== run) return;
-      applyRunView(view, planRead, previewRevision);
+      applyRunView(view, previewRevision);
     } catch {
       // A late answer for a Chat the reader left must not touch the new one.
       if (!isCurrentChat(chat, generation)) return;

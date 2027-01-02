@@ -132,7 +132,6 @@ function activityAt(computerId: string | null): RunActivity {
         computer: computerId,
       } as ToolAction,
     ],
-    plan: [],
     files: [],
     error: null,
     usage: null,
@@ -190,7 +189,6 @@ function view(
     localAppControlEnabled?: boolean;
     schedule?: SidebarScheduleProps;
     onOpenRun?: (run: string, trigger: HTMLElement) => void;
-    onOpenPlan?: (run: string, trigger: HTMLElement) => void;
     groupIds?: string[];
     messages?: readonly Message[];
     activeWork?: ActiveWorkController;
@@ -223,7 +221,6 @@ function view(
       schedule={options.schedule}
       onWatch={onWatch}
       onOpenRun={options.onOpenRun}
-      onOpenPlan={options.onOpenPlan}
       groupIds={options.groupIds}
       activeWork={options.activeWork}
       onOpenActiveWork={options.onOpenActiveWork}
@@ -1371,9 +1368,7 @@ describe("ComputerPanel activity and details", () => {
     expect(element(failed.container, ".computer__ongoing-title").textContent).toBe("Failed");
   });
 
-  it("keeps a compact work summary and opens the plan quick look from it", () => {
-    const onOpenPlan = vi.fn();
-    const onOpenRun = vi.fn();
+  it("keeps a compact current-work summary without plan progress", () => {
     const activity: RunActivity = {
       run: "r1",
       step: 4,
@@ -1388,57 +1383,33 @@ describe("ComputerPanel activity and details", () => {
           image: null,
         } as ToolAction,
       ],
-      plan: [
-        { title: "Read the folder", state: "done" },
-        { title: "Summarize the interviews", state: "doing" },
-        { title: "Send the brief", state: "pending" },
-      ],
       files: [],
       error: null,
       usage: null,
     };
-    const working = view({}, null, bot, { status: "working", activity, onOpenPlan, onOpenRun });
+    const working = view({}, null, bot, { status: "working", activity });
     const work = element<HTMLElement>(working.container, ".computer__work");
-    expect(element(work, ".computer__ongoing-title").textContent).toBe("Summarize the interviews");
+    expect(element(work, ".computer__ongoing-title").textContent).toBe("Working");
     expect(element(work, ".computer__ongoing-sub").textContent).toBe("Working on Studio Laptop…");
     // The work section is one compact summary: no persistent progress bar and
-    // no per-step list before the reader asks for the plan.
+    // no per-step list before the reader opens Run details.
     expect(work.querySelector(".computer__progress")).toBeNull();
     expect(work.querySelector(".computer__bar")).toBeNull();
     expect(work.querySelector(".computer__count")).toBeNull();
     expect(work.querySelector(".computer__plan")).toBeNull();
+    expect(work.querySelector(".work-progress")).toBeNull();
     expect(work.textContent).not.toContain("Send the brief");
     expect(work.textContent).not.toContain("shell");
     expect(work.textContent).not.toContain("Step");
-
-    const row = element<HTMLButtonElement>(work, "button.computer__ongoing");
-    fireEvent.click(row);
-    expect(onOpenPlan).toHaveBeenCalledExactlyOnceWith("r1", row);
-    expect(onOpenRun).not.toHaveBeenCalled();
   });
 
-  it("keeps the Run entry when the work has no plan, is waiting, or failed", () => {
-    const onOpenPlan = vi.fn();
+  it("opens the Run from the current-work row while working, waiting, or failed", () => {
     const onOpenRun = vi.fn();
-    const planned = {
-      ...activityAt("p1"),
-      plan: [{ title: "Search mail", state: "doing" as const }],
-    };
-    const noPlan = view({}, null, bot, {
-      status: "working",
-      activity: activityAt("p1"),
-      onOpenPlan,
-      onOpenRun,
-    });
-    fireEvent.click(element<HTMLButtonElement>(noPlan.container, "button.computer__ongoing"));
-    expect(onOpenPlan).not.toHaveBeenCalled();
-    expect(onOpenRun).toHaveBeenCalledTimes(1);
-
-    for (const status of ["waiting", "failed"] as const) {
-      const other = view({}, null, bot, { status, activity: planned, onOpenPlan, onOpenRun });
-      fireEvent.click(element<HTMLButtonElement>(other.container, "button.computer__ongoing"));
+    for (const status of ["working", "waiting", "failed"] as const) {
+      const panel = view({}, null, bot, { status, activity: activityAt("p1"), onOpenRun });
+      fireEvent.click(element<HTMLButtonElement>(panel.container, "button.computer__ongoing"));
+      panel.unmount();
     }
-    expect(onOpenPlan).not.toHaveBeenCalled();
     expect(onOpenRun).toHaveBeenCalledTimes(3);
   });
 
@@ -1513,11 +1484,10 @@ describe("ComputerPanel activity and details", () => {
     const activity: RunActivity = {
       ...activityAt("p1"),
       run: "r9",
-      plan: [{ title: "Search mail", state: "doing" }],
     };
     const panel = view({}, null, bot, { status: "working", activity, onOpenRun });
     const row = element<HTMLButtonElement>(panel.container, "button.computer__ongoing");
-    expect(element(row, ".computer__ongoing-title").textContent).toBe("Search mail");
+    expect(element(row, ".computer__ongoing-title").textContent).toBe("Working");
     expect(row.querySelector(".computer__ongoing-mark")?.getAttribute("data-status")).toBe(
       "running",
     );
@@ -1529,7 +1499,7 @@ describe("ComputerPanel activity and details", () => {
     // Without an opener the row states the work without claiming an action.
     const closed = view({}, null, bot, { status: "working", activity });
     expect(closed.container.querySelector("button.computer__ongoing")).toBeNull();
-    expect(element(closed.container, ".computer__ongoing-title").textContent).toBe("Search mail");
+    expect(element(closed.container, ".computer__ongoing-title").textContent).toBe("Working");
   });
 
   it("shows the Bot's last Run with a meaningful title while idle and opens it", async () => {
@@ -1959,7 +1929,7 @@ describe("ComputerPanel activity and details", () => {
 });
 
 describe("ComputerPanel recent work and Hosted Compute", () => {
-  it("hides stale step and plan progress when the Chat is idle", () => {
+  it("hides stale work when the Chat is idle", () => {
     const commands = { command: vi.fn(async () => ({ subagents: [] })) } as unknown as Commands;
     const panel = render(() => (
       <ComputerPanel
@@ -1974,7 +1944,6 @@ describe("ComputerPanel recent work and Hosted Compute", () => {
           run: "r-old",
           step: 25,
           actions: [],
-          plan: [{ title: "Old step", state: "done" }],
           files: [],
           error: null,
           usage: null,
@@ -1984,8 +1953,7 @@ describe("ComputerPanel recent work and Hosted Compute", () => {
     ));
     // An idle Chat has no work line to explain.
     expect(panel.container.querySelector(".computer__work")).toBeNull();
-    expect(panel.container.querySelector(".computer__now")).toBeNull();
-    expect(panel.container.querySelector(".computer__progress")).toBeNull();
+    expect(panel.container.querySelector(".computer__ongoing-title")).toBeNull();
   });
 
   it("shows the Hosted Compute rate, the awake time, and an idle Stop", async () => {
@@ -3246,7 +3214,6 @@ describe("ComputerPanel active work summary", () => {
       status: "working",
       activity: {
         ...activityAt(null),
-        plan: [{ title: "Drafting the outline", state: "doing" }],
       },
       activeWork: activeController(
         activeWork({
@@ -3260,7 +3227,7 @@ describe("ComputerPanel active work summary", () => {
     });
     expect(within(rendered.container).queryByRole("button", { name: /Running 1/ })).toBeNull();
     const row = within(rendered.container).getByRole<HTMLButtonElement>("button", {
-      name: /Drafting the outline/,
+      name: /^Working/,
     });
     fireEvent.click(row);
     expect(onOpenRun).toHaveBeenCalledWith("r1", row);

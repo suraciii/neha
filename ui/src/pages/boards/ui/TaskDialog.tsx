@@ -2,6 +2,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createTrackedEffect,
   createUniqueId,
   For,
   Loading,
@@ -19,6 +20,7 @@ import type {
   SendOutcome,
   TaskView,
   ThreadSummary,
+  WorkPlanSummary,
 } from "@/shared/api";
 import {
   applyDictationRestore,
@@ -29,7 +31,14 @@ import {
   insertDictationText,
 } from "@/shared/dictation";
 import { locale, t } from "@/shared/i18n";
-import { loadTaskThreadSummaries } from "@/shared/lib/chat";
+import {
+  isTerminalTaskState,
+  loadTaskThreadSummaries,
+  type WorkProgressState,
+  workPlanSummaryFromPlan,
+  workProgressBriefs,
+  workProgressStateOf,
+} from "@/shared/lib/chat";
 import { botDisplayName, createProcessList } from "@/shared/lib/computers";
 import {
   buildThreadLink,
@@ -62,6 +71,7 @@ import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { type MenuCloseReason, MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill, { type PillState } from "@/shared/ui/StatePill";
+import { WorkProgressList } from "@/shared/ui/WorkProgress";
 import {
   createDictation,
   dictationFailureMessageKey,
@@ -163,6 +173,7 @@ export default function TaskDialog(props: TaskDialogProps) {
   let taskGeneration = 0;
   let tasksGeneration = 0;
   let titlesGeneration = 0;
+  let progressGeneration = 0;
   let archivedTitleGeneration = 0;
   let filesGeneration = 0;
   let verificationGeneration = 0;
@@ -170,6 +181,11 @@ export default function TaskDialog(props: TaskDialogProps) {
   let shownContainerKey = "";
   let lastRootKey = taskTargetKey(props.target);
   let initialTaskConsumed = false;
+  const [titlesLoaded, setTitlesLoaded] = createSignal(false);
+  const [progressFailedKey, setProgressFailedKey] = createSignal<string | null>(null);
+  const [progressRetry, setProgressRetry] = createSignal(0);
+  const progressAttempted = new Set<string>();
+  const progressInFlight = new Set<string>();
   let suppressBackdrop = false;
   let panelEl: HTMLDivElement | undefined;
   let scrollEl: HTMLDivElement | undefined;
@@ -496,6 +512,117 @@ export default function TaskDialog(props: TaskDialogProps) {
   const mergedTitles = () => ({ ...archivedTitles(), ...titles() });
   const heroTitle = () => titleForTarget(currentTarget()) || t("boards.task.untitled");
 
+  const workPlanSummary = (): WorkPlanSummary | null => {
+    const current = shownTask();
+    if (current === null) return null;
+    const store = props.workPlans;
+    if (store?.hasSurface(current.group, current.thread)) {
+      return store.summaryOf(current.group, current.thread);
+    }
+    const summary = taskSummary();
+    if (summary?.work_plan) return workPlanSummaryFromPlan(summary.work_plan);
+    return current.work_plan_summary ?? summary?.thread.work_plan_summary ?? null;
+  };
+  const workPlanVisible = () => {
+    const summary = workPlanSummary();
+    return summary !== null && summary.total > 0 ? summary : null;
+  };
+  const workPlanEntries = () => {
+    const current = shownTask();
+    if (current === null) return null;
+    const store = props.workPlans;
+    if (store?.hasSurface(current.group, current.thread)) {
+      return store.planOf(current.group, current.thread)?.entries ?? null;
+    }
+    return taskSummary()?.work_plan?.entries ?? null;
+  };
+  const workPlanNeeds = createMemo(() => {
+    const current = shownTask();
+    if (current === null || current.needs.length === 0) return [];
+    const unfinished: TaskView[] = [];
+    for (const id of current.needs) {
+      const found = tasks().find((candidate) => candidate.task === id);
+      if (found && found.state !== "completed") unfinished.push(found);
+    }
+    return unfinished;
+  });
+  const workPlanWaitingOn = () => workPlanNeeds().length;
+  const workPlanWaitingTitle = () => {
+    const first = workPlanNeeds()[0];
+    if (!first) return null;
+    const viewerIsAdmin = props.account.role === "owner" || props.account.role === "admin";
+    return taskDisplayTitle(first, mergedTitles(), "", viewerIsAdmin) || null;
+  };
+  const workPlanState = (): WorkProgressState => {
+    const current = shownTask();
+    const live = taskLive();
+    return workProgressStateOf({
+      surface: "task",
+      taskState: current?.state ?? null,
+      archived: containerArchived() || current?.archived_at != null,
+      activeRun: current?.active_run != null || live?.activity === "running",
+      waitingOn: workPlanWaitingOn(),
+    });
+  };
+  const workPlanWhy = () => {
+    const current = shownTask();
+    if (current === null) return "";
+    const reason = current.state_reason?.trim() ?? "";
+    if (reason !== "") return reason;
+    const summary = workPlanSummary();
+    const state = workPlanState();
+    if (!summary || state !== "waiting" || workPlanWaitingOn() === 0) return "";
+    return workProgressBriefs({
+      summary,
+      state,
+      waitingOn: workPlanWaitingOn(),
+      waitingTitle: workPlanWaitingTitle(),
+      now: now(),
+    }).long;
+  };
+  function progressKeyFor(id: string, task: TaskView): string {
+    return `${id}\u0000${task.thread}\u0000${task.work_plan_summary?.updated_at ?? ""}`;
+  }
+  const progressFailed = () => {
+    const current = shownTask();
+    if (current === null || current.work_plan_summary === undefined || workPlanEntries() !== null) {
+      return false;
+    }
+    return progressFailedKey() === progressKeyFor(containerId(), current);
+  };
+  function retryProgress() {
+    const current = shownTask();
+    if (current === null) return;
+    const key = progressKeyFor(containerId(), current);
+    progressAttempted.delete(key);
+    setProgressFailedKey(null);
+    setProgressRetry((value) => value + 1);
+  }
+  createTrackedEffect(() => {
+    const store = props.workPlans;
+    if (!store) return;
+    const current = shownTask();
+    store.seedTasks(current === null ? tasks() : [...tasks(), current]);
+    store.seedThreads(Object.values(threadSummaries()));
+  });
+  createTrackedEffect(() => {
+    const ready = containerReady();
+    const id = containerId();
+    const current = shownTask();
+    const commands = props.commands;
+    progressRetry();
+    if (!ready || current === null || !titlesLoaded()) return;
+    if (workPlanEntries() !== null) return;
+    const summary = current.work_plan_summary;
+    if (summary === undefined || summary.total <= 0) return;
+    const known =
+      untrack(threadSummaries)[current.thread] ?? untrack(threadSummaries)[current.root_message];
+    if (known?.work_plan !== undefined) return;
+    const key = progressKeyFor(id, current);
+    if (progressAttempted.has(key) || progressInFlight.has(key)) return;
+    void ensureThreadProgress(id, current, key, commands);
+  });
+
   function userName(id: string | null | undefined): string {
     if (id === null || id === undefined) return t("group.member");
     return props.users.find((known) => known.id === id)?.display_name ?? t("group.member");
@@ -605,8 +732,60 @@ export default function TaskDialog(props: TaskDialogProps) {
       }
       setTitles(next);
       setThreadSummaries(nextSummaries);
+      props.workPlans?.seedThreads(rows);
+      setTitlesLoaded(true);
     } catch {
       // Thread previews only name Tasks; the card keeps its neutral fallback.
+      if (current === titlesGeneration && untrack(() => containerId()) === id) {
+        setTitlesLoaded(true);
+      }
+    }
+  }
+
+  async function ensureThreadProgress(
+    id: string,
+    task: TaskView,
+    key: string,
+    commands = props.commands,
+  ) {
+    if (progressInFlight.has(key)) return;
+    progressInFlight.add(key);
+    const generation = progressGeneration;
+    const store = props.workPlans;
+    const token = store?.beginRead(id, task.thread) ?? null;
+    try {
+      const answer = await commands.command("group_threads_list", {
+        group: id,
+        threads: [task.thread],
+        archived: "include",
+      });
+      if (generation !== progressGeneration) return;
+      if (untrack(() => containerId()) !== id) return;
+      progressAttempted.add(key);
+      const found = Array.isArray(answer)
+        ? (answer as ThreadSummary[]).find((entry) => entry.thread.id === task.thread)
+        : undefined;
+      if (!found) {
+        setProgressFailedKey(key);
+        return;
+      }
+      setThreadSummaries((current) => ({ ...current, [found.thread.id]: found }));
+      if (store && token) {
+        store.applyRead(token, {
+          plan: found.work_plan ?? null,
+          summary: found.thread.work_plan_summary ?? null,
+        });
+      }
+      const resolved = store ? store.planOf(id, task.thread) : (found.work_plan ?? null);
+      if (!resolved) {
+        setProgressFailedKey(key);
+      } else if (progressFailedKey() === key) {
+        setProgressFailedKey(null);
+      }
+    } catch {
+      if (generation === progressGeneration) setProgressFailedKey(key);
+    } finally {
+      progressInFlight.delete(key);
     }
   }
 
@@ -664,8 +843,14 @@ export default function TaskDialog(props: TaskDialogProps) {
       taskGeneration += 1;
       tasksGeneration += 1;
       titlesGeneration += 1;
+      progressGeneration += 1;
       archivedTitleGeneration += 1;
       filesGeneration += 1;
+      progressAttempted.clear();
+      progressInFlight.clear();
+      setProgressFailedKey(null);
+      setProgressRetry(0);
+      setTitlesLoaded(false);
       shownTaskKey = "";
       shownContainerKey = "";
       initialTaskConsumed = false;
@@ -716,8 +901,14 @@ export default function TaskDialog(props: TaskDialogProps) {
       if (!ready) {
         tasksGeneration += 1;
         titlesGeneration += 1;
+        progressGeneration += 1;
         archivedTitleGeneration += 1;
         filesGeneration += 1;
+        progressAttempted.clear();
+        progressInFlight.clear();
+        setProgressFailedKey(null);
+        setProgressRetry(0);
+        setTitlesLoaded(false);
         shownContainerKey = "";
         setTasks([]);
         setTitles({});
@@ -732,6 +923,12 @@ export default function TaskDialog(props: TaskDialogProps) {
         shownContainerKey = key;
         setTasks([]);
         setTitles({});
+        progressGeneration += 1;
+        progressAttempted.clear();
+        progressInFlight.clear();
+        setProgressFailedKey(null);
+        setProgressRetry(0);
+        setTitlesLoaded(false);
         archivedTitleGeneration += 1;
         setArchivedTitles({});
         setThreadSummaries({});
@@ -2104,6 +2301,33 @@ export default function TaskDialog(props: TaskDialogProps) {
               </div>
             )}
           </Show>
+          <Show when={workPlanVisible()}>
+            {(summary) => (
+              <Show when={shownTask()}>
+                {(current) => (
+                  <Show when={current().task} keyed>
+                    <WorkProgressList
+                      class="task-dialog__progress"
+                      summary={summary()}
+                      entries={workPlanEntries()}
+                      state={workPlanState()}
+                      archive={
+                        current().archived_at != null ||
+                        containerArchived() ||
+                        isTerminalTaskState(current().state)
+                      }
+                      embedded
+                      showHeading
+                      why={workPlanWhy()}
+                      now={now()}
+                      entriesFailed={progressFailed()}
+                      onRetryEntries={retryProgress}
+                    />
+                  </Show>
+                )}
+              </Show>
+            )}
+          </Show>
           <Show
             when={shownTask()}
             fallback={
@@ -2153,6 +2377,23 @@ export default function TaskDialog(props: TaskDialogProps) {
                     focusWait={props.focusWait}
                     liveActivity={taskLive()?.activity}
                     onOpenTaskRef={props.onOpenTaskRef}
+                    workPlanOf={(group, thread, task) => {
+                      const store = props.workPlans;
+                      if (store?.hasSurface(group, thread)) {
+                        return store.summaryOf(group, thread);
+                      }
+                      const known = task
+                        ? tasks().find((entry) => entry.task === task)
+                        : tasks().find(
+                            (entry) => entry.thread === thread || entry.root_message === thread,
+                          );
+                      if (known?.work_plan_summary) return known.work_plan_summary;
+                      const summary = Object.values(threadSummaries()).find(
+                        (entry) => entry.thread.id === thread,
+                      );
+                      if (summary?.work_plan) return workPlanSummaryFromPlan(summary.work_plan);
+                      return summary?.thread.work_plan_summary ?? null;
+                    }}
                     groups={props.groups}
                     boards={props.boards}
                     onOpenPage={openPage}

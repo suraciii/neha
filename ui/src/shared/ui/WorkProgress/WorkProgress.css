@@ -1,0 +1,1206 @@
+@layer primitives {
+  .work-progress {
+    --work-progress-inline: var(--sp-5);
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    color: var(--ink-2);
+  }
+
+  .work-progress__track {
+    display: flex;
+    align-items: stretch;
+    flex: none;
+    gap: calc(var(--sp-1) / 2);
+    width: 100%;
+    height: var(--sp-1);
+    overflow: hidden;
+    border-radius: var(--r-pill);
+  }
+
+  .work-progress__track--overview {
+    height: var(--sp-2);
+  }
+
+  .work-progress__track--smooth {
+    gap: 0;
+  }
+
+  .work-progress__seg {
+    display: block;
+    flex: 1 1 0;
+    min-width: 0;
+    border: 0;
+    border-radius: inherit;
+    background: var(--line-strong);
+  }
+
+  .work-progress__track--smooth .work-progress__seg {
+    flex-grow: var(--seg-grow, 1);
+    border-radius: 0;
+  }
+
+  .work-progress__seg--solid {
+    background: var(--ink);
+  }
+
+  .work-progress__seg--doing {
+    border: 1px solid var(--control-line);
+    background: var(--raised);
+  }
+
+  .work-progress__track--blocked .work-progress__seg--doing,
+  .work-progress__track--failed .work-progress__seg--doing {
+    border-color: var(--danger);
+  }
+
+  .work-progress__track--paused .work-progress__seg--doing,
+  .work-progress__track--idle .work-progress__seg--doing,
+  .work-progress__track--cancel .work-progress__seg--doing {
+    border-color: var(--ink-4);
+  }
+
+  .work-progress__track--waiting .work-progress__seg--doing {
+    border-color: var(--ink-3);
+  }
+
+  /* The dock entry is one native button. Its painted face is 40px tall; the
+     bottom 4px stays transparent so the 44px hit box overlaps the dock's own
+     top spacing instead of adding a second row. */
+  .work-progress__dock {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    width: 100%;
+    min-width: 0;
+    min-height: var(--h-composer);
+    padding: 0 var(--sp-3);
+    border: 0;
+    border-radius: var(--r-lg);
+    background: transparent;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    line-height: var(--sp-5);
+    text-align: start;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .work-progress__dock::before {
+    position: absolute;
+    z-index: -1;
+    inset: 0 0 var(--sp-1);
+    border-radius: var(--r-lg);
+    background: var(--sidebar);
+    content: "";
+  }
+
+  .work-progress__dock:hover::before {
+    background: var(--accent-wash);
+  }
+
+  .work-progress__dock:active::before {
+    background: var(--sunken);
+  }
+
+  .work-progress__dock .work-progress__track {
+    width: clamp(48px, 20cqi, 152px);
+  }
+
+  .work-progress__fraction {
+    flex: none;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .work-progress__brief {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-2);
+    text-overflow: ellipsis;
+  }
+
+  .work-progress__brief--short,
+  .work-progress__brief--minimal {
+    display: none;
+  }
+
+  .work-progress__remain {
+    flex: none;
+    margin-inline-start: auto;
+    color: var(--ink-3);
+  }
+
+  .work-progress__chevron {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .work-progress__card-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: var(--sp-5);
+    white-space: nowrap;
+  }
+
+  .work-progress__card-row .work-progress__track {
+    flex: 1 1 48px;
+    width: clamp(44px, 26%, 80px);
+    min-width: 40px;
+    max-width: 88px;
+  }
+
+  .work-progress__card-count {
+    flex: none;
+    color: var(--ink);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .work-progress__card-left {
+    flex: none;
+  }
+
+  .work-progress__inline {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: var(--sp-5);
+    white-space: nowrap;
+  }
+
+  .work-progress__inline .work-progress__track {
+    flex: none;
+    width: 48px;
+  }
+
+  .work-progress__inline-count {
+    flex: none;
+    color: var(--ink-2);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .work-progress__inline-left {
+    flex: none;
+  }
+
+  .work-progress__inline-current {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .work-progress__overview {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: var(--sp-4) var(--work-progress-inline) var(--sp-3);
+  }
+
+  .work-progress__heading {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .work-progress__heading-title {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: 600;
+    line-height: var(--sp-6);
+  }
+
+  .work-progress__lead {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+    margin-inline-start: auto;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: var(--sp-5);
+    white-space: nowrap;
+  }
+
+  .work-progress__lead--danger {
+    color: var(--danger);
+  }
+
+  .work-progress__lead--success {
+    color: var(--success);
+  }
+
+  .work-progress__lead-mark {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: var(--sp-4);
+    height: var(--sp-4);
+  }
+
+  .work-progress__scope {
+    margin: 0 0 var(--sp-3);
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    line-height: var(--sp-5);
+    overflow-wrap: anywhere;
+  }
+
+  .work-progress__stats {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--sp-3);
+    margin-top: var(--sp-3);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: var(--sp-5);
+  }
+
+  .work-progress__stat {
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--sp-1);
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .work-progress__stat-done {
+    font-size: var(--text-stat);
+    font-weight: 600;
+    line-height: var(--sp-7);
+  }
+
+  .work-progress__stat-total {
+    color: var(--ink-3);
+    font-size: var(--text-stat-unit);
+    font-weight: 500;
+    line-height: var(--sp-7);
+  }
+
+  .work-progress__remaining {
+    white-space: nowrap;
+  }
+
+  .work-progress__updated {
+    margin-inline-start: auto;
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+
+  .work-progress__rail {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    width: 100%;
+    min-height: var(--h-ctl-lg);
+    margin-top: var(--sp-2);
+    padding: var(--sp-2) 0 var(--sp-1);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-2);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .work-progress__legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-3);
+    min-width: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: var(--sp-5);
+  }
+
+  .work-progress__legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    white-space: nowrap;
+  }
+
+  .work-progress__legend-mark {
+    display: inline-grid;
+    place-items: center;
+    width: var(--sp-4);
+    height: var(--sp-4);
+  }
+
+  .work-progress__legend-push {
+    flex: 1 1 auto;
+  }
+
+  .work-progress__legend-toggle {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .work-progress__explain {
+    display: grid;
+    gap: var(--sp-1);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: var(--sp-5);
+  }
+
+  .work-progress__explain p {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .work-progress__locate {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    width: 100%;
+    min-height: var(--h-ctl-lg);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: var(--sp-5);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .work-progress__locate--static {
+    min-height: var(--sp-7);
+  }
+
+  .work-progress__locate b {
+    flex: none;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .work-progress__locate-title {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .work-progress__locate-arrow {
+    flex: none;
+    margin-inline-start: auto;
+    color: var(--ink-3);
+  }
+
+  .work-progress__why {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-2);
+    padding: var(--sp-2) 0 var(--sp-1);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: var(--sp-5);
+    overflow-wrap: anywhere;
+  }
+
+  .work-progress__why-mark {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: var(--sp-4);
+    height: var(--sp-4);
+    margin-top: calc(var(--sp-1) / 2);
+  }
+
+  .work-progress__steps-wrap {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: var(--sp-1) var(--work-progress-inline) var(--sp-4);
+  }
+
+  .work-progress__steps {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .work-progress__step {
+    position: relative;
+    display: grid;
+    grid-template-columns: var(--sp-4) minmax(0, 1fr) auto;
+    column-gap: var(--sp-2);
+    align-items: start;
+    width: 100%;
+    padding-block: var(--sp-3);
+    color: var(--ink-2);
+    line-height: var(--sp-5);
+    text-align: start;
+  }
+
+  .work-progress__step + .work-progress__step::before,
+  .work-progress__fold + .work-progress__steps .work-progress__step:first-child::before {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: calc(var(--sp-4) + var(--sp-2));
+    height: 1px;
+    background: var(--line-soft);
+    content: "";
+  }
+
+  .work-progress__step:focus {
+    outline: none;
+  }
+
+  .work-progress__step-mark {
+    display: inline-grid;
+    place-items: center;
+    width: var(--sp-4);
+    height: var(--sp-4);
+    margin-top: calc(var(--sp-1) / 2);
+  }
+
+  .work-progress__step-mark .icon,
+  .work-progress__lead-mark .icon,
+  .work-progress__legend-mark .icon,
+  .work-progress__why-mark .icon,
+  .work-progress__fold-mark .icon {
+    width: var(--sp-4);
+    height: var(--sp-4);
+  }
+
+  .work-progress__point {
+    display: inline-grid;
+    place-items: center;
+    width: var(--sp-4);
+    height: var(--sp-4);
+  }
+
+  .work-progress__point::before {
+    grid-area: 1 / 1;
+    width: var(--sp-3);
+    height: var(--sp-3);
+    box-sizing: border-box;
+    border: 1px solid var(--control-line);
+    border-radius: 50%;
+    content: "";
+  }
+
+  .work-progress__point--on::before {
+    border-color: var(--ink);
+  }
+
+  .work-progress__point--on::after {
+    grid-area: 1 / 1;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ink);
+    content: "";
+  }
+
+  .work-progress__point--paused::before {
+    width: var(--sp-2);
+    height: var(--sp-2);
+    border: 0;
+    background: var(--ink-3);
+  }
+
+  .work-progress__mark--success {
+    color: var(--success);
+  }
+
+  .work-progress__mark--danger {
+    color: var(--danger);
+  }
+
+  .work-progress__mark--muted {
+    color: var(--ink-3);
+  }
+
+  .work-progress__step-title {
+    grid-column: 2;
+    min-width: 0;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: var(--sp-5);
+    overflow-wrap: anywhere;
+  }
+
+  .work-progress__step[data-step="doing"] .work-progress__step-title {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .work-progress__step-word {
+    grid-column: 3;
+    justify-self: end;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: var(--sp-5);
+    white-space: nowrap;
+  }
+
+  .work-progress__step[data-step="doing"] .work-progress__step-word {
+    color: var(--ink-2);
+    font-weight: 500;
+  }
+
+  .work-progress__note {
+    display: -webkit-box;
+    grid-column: 2 / -1;
+    margin-top: var(--sp-1);
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: var(--sp-5);
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .work-progress__step--more .work-progress__note {
+    margin-inline-end: var(--sp-6);
+  }
+
+  .work-progress__step--expanded .work-progress__note {
+    display: block;
+    overflow: visible;
+    -webkit-line-clamp: unset;
+  }
+
+  .work-progress__unfold {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: flex-end;
+    justify-content: flex-end;
+    padding: 0 0 var(--sp-3) 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    cursor: pointer;
+  }
+
+  .work-progress__unfold-icon {
+    width: var(--sp-5);
+    height: var(--sp-5);
+  }
+
+  .work-progress__step--delta {
+    grid-template-columns: var(--sp-4) minmax(0, 1fr) auto auto;
+    align-items: center;
+    min-height: var(--h-ctl-lg);
+    padding-block: 0;
+  }
+
+  .work-progress__step--delta .work-progress__step-mark {
+    grid-column: 1;
+    grid-row: 1;
+    align-self: center;
+    margin-top: 0;
+  }
+
+  .work-progress__step--delta .work-progress__step-title {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .work-progress__step--delta .work-progress__step-word {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .work-progress__step--delta .work-progress__unfold {
+    position: static;
+    grid-column: 4;
+    grid-row: 1;
+    align-items: center;
+    justify-content: center;
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+    min-width: var(--h-ctl-lg);
+    min-height: var(--h-ctl-lg);
+    padding: 0;
+  }
+
+  .work-progress__step--delta .work-progress__step-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .work-progress__step--delta .work-progress__note {
+    display: block;
+    grid-column: 2 / 4;
+    grid-row: 2;
+    margin-top: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    -webkit-line-clamp: unset;
+  }
+
+  .work-progress__step--delta.work-progress__step--expanded .work-progress__step-title {
+    overflow: visible;
+    white-space: normal;
+  }
+
+  .work-progress__step--delta.work-progress__step--expanded .work-progress__note {
+    overflow: visible;
+    white-space: normal;
+  }
+
+  .work-progress__fold,
+  .work-progress__archive {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    width: 100%;
+    min-height: var(--h-composer);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: var(--sp-5);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .work-progress__fold-mark {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: var(--sp-4);
+    height: var(--sp-4);
+  }
+
+  .work-progress__fold-push,
+  .work-progress__archive-push {
+    flex: 1 1 auto;
+  }
+
+  .work-progress__fold-toggle,
+  .work-progress__archive-toggle {
+    flex: none;
+  }
+
+  .work-progress__archive {
+    padding-inline: var(--work-progress-inline);
+    font-size: var(--text-md);
+  }
+
+  .work-progress__archive-title {
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: 600;
+  }
+
+  .work-progress__archive-count {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .work-progress__loading {
+    margin: 0;
+    padding: var(--sp-3) var(--work-progress-inline) var(--sp-5);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .work-progress__error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: 0;
+    padding: var(--sp-3) var(--work-progress-inline) var(--sp-5);
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: var(--sp-5);
+  }
+
+  .work-progress__retry {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--h-ctl-lg);
+    padding: 0 var(--sp-2);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-weight: 500;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .work-progress__retry:hover {
+    color: var(--ink);
+  }
+
+  .work-progress-update {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .work-progress-update__summary {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-height: var(--h-composer);
+  }
+
+  .work-progress-update__toggle {
+    display: flex;
+    align-items: center;
+    flex: 1 1 auto;
+    gap: var(--sp-2);
+    min-width: 0;
+    min-height: var(--h-composer);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    line-height: var(--sp-5);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .work-progress-update__toggle:hover {
+    color: var(--ink-2);
+  }
+
+  .work-progress-update__icon {
+    flex: none;
+    color: var(--ink-2);
+  }
+
+  .work-progress-update__title {
+    flex: none;
+    color: var(--ink-2);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .work-progress-update__count {
+    flex: none;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .work-progress-update__descriptor {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .work-progress-update__chevron {
+    flex: none;
+  }
+
+  .work-progress-update__jump {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: var(--h-composer);
+    min-height: var(--h-composer);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    cursor: pointer;
+  }
+
+  .work-progress-update__jump:hover {
+    color: var(--ink);
+  }
+
+  .work-progress-update__changes {
+    margin-inline-start: var(--sp-2);
+    padding-inline-start: var(--sp-4);
+    padding-block-end: var(--sp-2);
+    border-left: 1px solid var(--line-strong);
+  }
+
+  .work-progress-update__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-1) 0 var(--sp-2);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: var(--sp-5);
+  }
+
+  .work-progress-update__head time {
+    white-space: nowrap;
+  }
+
+  .work-progress-update__delta {
+    color: var(--ink);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .work-progress-update__detail {
+    color: var(--ink-3);
+  }
+
+  .work-progress-update__sep {
+    color: var(--ink-4);
+  }
+
+  .work-progress-update__steps {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .work-progress-update__all {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: var(--h-composer);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: var(--sp-5);
+    cursor: pointer;
+  }
+
+  .work-progress-panel-layer {
+    position: fixed;
+    inset: 0;
+    top: var(--viewport-top, 0);
+    z-index: var(--z-dialog);
+    display: flex;
+    align-items: stretch;
+    justify-content: flex-end;
+    height: var(--viewport-height, 100%);
+    background: transparent;
+    pointer-events: none;
+  }
+
+  .work-progress-panel {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: min(448px, 100%);
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    border-radius: var(--r-xl) 0 0 var(--r-xl);
+    background: var(--raised);
+    box-shadow: var(--elev-dialog);
+    pointer-events: auto;
+    outline: none;
+  }
+
+  .work-progress-panel__grabber {
+    display: none;
+  }
+
+  .work-progress-panel__head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex: none;
+    min-height: var(--h-head-page);
+    padding: var(--sp-2) var(--sp-4) var(--sp-1) var(--sp-5);
+    border-bottom: 1px solid var(--line-soft);
+    background: var(--raised);
+  }
+
+  .work-progress-panel__title {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-title);
+    font-weight: 600;
+    line-height: var(--sp-6);
+  }
+
+  .work-progress-panel__close {
+    flex: none;
+  }
+
+  .work-progress-panel__scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: var(--sp-1);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .work-progress-panel__scroll:last-child {
+    padding-bottom: calc(var(--sp-1) + var(--safe-bottom));
+  }
+
+  .work-progress-panel__foot {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-5) calc(var(--sp-2) + var(--safe-bottom));
+    border-top: 1px solid var(--line);
+    background: var(--raised);
+  }
+
+  .work-progress-panel__foot--confirm {
+    justify-content: space-between;
+  }
+
+  .work-progress-panel__confirm {
+    flex: 1 1 100%;
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: var(--sp-5);
+    overflow-wrap: anywhere;
+  }
+
+  .work-progress-panel__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    width: 100%;
+  }
+
+  .work-progress-panel__error {
+    margin: 0;
+    padding: var(--sp-2) var(--sp-5) calc(var(--sp-2) + var(--safe-bottom));
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: var(--sp-5);
+  }
+
+  @container dock (max-width: 500px) {
+    .work-progress__dock {
+      padding-inline: var(--sp-2);
+    }
+
+    .work-progress__dock .work-progress__track {
+      width: 48px;
+    }
+
+    .work-progress__brief--long {
+      display: none;
+    }
+
+    .work-progress__brief--short {
+      display: block;
+    }
+  }
+
+  @container dock (max-width: 384px) {
+    .work-progress__dock {
+      gap: var(--sp-1);
+    }
+
+    .work-progress__dock .work-progress__track {
+      width: 36px;
+    }
+
+    .work-progress__dock .work-progress__fraction,
+    .work-progress__dock .work-progress__remain {
+      font-size: var(--text-sm);
+    }
+  }
+
+  @container dock (max-width: 332px) {
+    .work-progress__dock .work-progress__track {
+      width: 32px;
+    }
+
+    .work-progress__brief--short {
+      display: none;
+    }
+
+    .work-progress__brief--minimal {
+      display: block;
+    }
+  }
+
+  @container task-status (max-width: 440px) {
+    .work-progress__inline-current {
+      display: none;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .work-progress {
+      --work-progress-inline: var(--sp-4);
+    }
+
+    .work-progress__dock {
+      min-height: var(--h-ctl-lg);
+    }
+
+    .work-progress__fold,
+    .work-progress__archive,
+    .work-progress-update__summary,
+    .work-progress-update__toggle,
+    .work-progress-update__jump,
+    .work-progress-update__all {
+      min-height: var(--h-ctl-lg);
+    }
+
+    .work-progress-update__jump {
+      width: var(--h-ctl-lg);
+    }
+
+    .work-progress-panel-layer--modal {
+      align-items: flex-end;
+      padding-top: calc(var(--safe-top) + var(--sp-8));
+      background: var(--scrim);
+      pointer-events: auto;
+    }
+
+    .work-progress-panel {
+      width: 100%;
+      height: auto;
+      max-height: min(100%, 744px);
+      border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+    }
+
+    .work-progress-panel__grabber {
+      display: block;
+      flex: none;
+      width: 36px;
+      height: var(--sp-1);
+      margin: var(--sp-2) auto 0;
+      border-radius: var(--r-pill);
+      background: var(--line-strong);
+    }
+
+    .work-progress-panel__head {
+      min-height: 48px;
+      padding: 0 var(--sp-4);
+      border-bottom-color: var(--line-soft);
+    }
+
+    .work-progress-panel__foot {
+      padding-inline: var(--sp-4);
+    }
+  }
+
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .work-progress__dock:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .work-progress__rail:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .work-progress__locate:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .work-progress__fold:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .work-progress__archive:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .work-progress__unfold:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .work-progress__step:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .work-progress-update__toggle:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .work-progress-update__jump:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .work-progress-update__all:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .work-progress__retry:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .work-progress__dock:focus-visible,
+    .work-progress__rail:focus-visible,
+    .work-progress__locate:focus-visible,
+    .work-progress__fold:focus-visible,
+    .work-progress__archive:focus-visible,
+    .work-progress__unfold:focus-visible,
+    .work-progress__step:focus-visible,
+    .work-progress-update__toggle:focus-visible,
+    .work-progress-update__jump:focus-visible,
+    .work-progress-update__all:focus-visible,
+    .work-progress__retry:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+
+    .work-progress__seg {
+      border: 1px solid CanvasText;
+      background: Canvas;
+      forced-color-adjust: none;
+    }
+
+    .work-progress__seg--solid {
+      background: CanvasText;
+    }
+
+    .work-progress__seg--doing {
+      border-color: Highlight;
+      background: Highlight;
+    }
+
+    .work-progress__seg--todo {
+      border-color: GrayText;
+      background: Canvas;
+    }
+
+    .work-progress__point::before {
+      border-color: CanvasText;
+      background: Canvas;
+      forced-color-adjust: none;
+    }
+
+    .work-progress__point--on::before {
+      border-color: CanvasText;
+    }
+
+    .work-progress__point--on::after {
+      background: CanvasText;
+      forced-color-adjust: none;
+    }
+
+    .work-progress__point--paused::before {
+      background: GrayText;
+    }
+
+    .work-progress-panel {
+      outline: 1px solid CanvasText;
+    }
+  }
+}

@@ -13,19 +13,23 @@ import type {
   ChatStatus,
   Commands,
   Computer,
+  PlanEntry,
   RunActivity,
   RunListItem,
   RunListResult,
+  WorkPlanSummary,
 } from "@/shared/api";
 import { type Locale, locale, type MessageKey, t } from "@/shared/i18n";
+import { workProgressStateOf } from "@/shared/lib/chat";
 import { localizedFailureCopy } from "@/shared/lib/errors";
 import { cleanWorkTitle, dateTimeLabel, effectiveTimeZone, timeOfDay } from "@/shared/lib/format";
-import { openShortcutLayer } from "@/shared/lib/interaction";
+import { createNowTicker, openShortcutLayer } from "@/shared/lib/interaction";
 import { toolDisplayName } from "@/shared/lib/tools";
 import Button from "@/shared/ui/Button";
 import Row from "@/shared/ui/DetailRow";
 import EmptyState from "@/shared/ui/EmptyState";
 import Icon, { type IconName } from "@/shared/ui/Icon";
+import { WorkProgressList } from "@/shared/ui/WorkProgress";
 import {
   type ActiveWorkFocus,
   conversationName,
@@ -64,6 +68,9 @@ interface ActivityTabProps {
   onOpenActiveRun?: (run: RunListItem) => void;
   onOpenLimit?: () => void;
   onDrillChange?: (drilled: boolean) => void;
+  // The Bot's Chat work-progress snapshot, when the store has one.
+  workPlan?: Accessor<{ summary: WorkPlanSummary; entries: PlanEntry[] | null } | null>;
+  onNeedPlan?: () => Promise<boolean>;
 }
 
 // The Bot's Usage groups, in the contract's order. Every group opens to its
@@ -105,13 +112,6 @@ function emptyUsageState(): Record<BotUsageGroupKey, BotUsageGroupState> {
     last_7_days: { expanded: false, exact: false },
     last_30_days: { expanded: false, exact: false },
   };
-}
-
-// How one plan entry stands, in the reader's language.
-function planStateOf(state: RunActivity["plan"][number]["state"]): string {
-  if (state === "done") return t("chat.activity.plan.done");
-  if (state === "doing") return t("chat.activity.plan.doing");
-  return t("chat.activity.plan.pending");
 }
 
 // How one tool action ended, in the reader's language.
@@ -205,9 +205,8 @@ export default function ActivityTab(props: ActivityTabProps) {
     emptyUsageState(),
   );
   const [toolsOpen, setToolsOpen] = createSignal(false);
-  const [planOpen, setPlanOpen] = createSignal(false);
   const toolsId = `bot-activity-tools-${createUniqueId()}`;
-  const planId = `bot-activity-plan-${createUniqueId()}`;
+  const now = createNowTicker();
   const rowRefs = new Map<string, HTMLButtonElement>();
   let recentGeneration = 0;
   const activeWork = createActiveWorkController({
@@ -316,7 +315,6 @@ export default function ActivityTab(props: ActivityTabProps) {
     () => props.activity()?.run,
     () => {
       setToolsOpen(false);
-      setPlanOpen(false);
     },
   );
 
@@ -387,9 +385,53 @@ export default function ActivityTab(props: ActivityTabProps) {
     if (props.status() === "failed") return t("chat.failed");
     return t("bot.activity.status.idle");
   };
-  // The plan the Run holds, and how far it has come.
-  const plan = () => props.activity()?.plan ?? [];
-  const done = () => plan().filter((entry) => entry.state === "done").length;
+  const workPlan = () => props.workPlan?.() ?? null;
+  const [planFailed, setPlanFailed] = createSignal(false);
+  let planRequestKey: string | null = null;
+  let planGeneration = 0;
+  function requestWorkPlan() {
+    const current = workPlan();
+    if (!props.active || current === null || current.entries !== null) return;
+    if (props.onNeedPlan === undefined) return;
+    const key = `${props.botId()}\u0000${current.summary.updated_at}`;
+    if (planRequestKey === key) return;
+    planRequestKey = key;
+    const generation = ++planGeneration;
+    setPlanFailed(false);
+    void props.onNeedPlan().then(
+      (ok) => {
+        if (generation === planGeneration && !ok) setPlanFailed(true);
+      },
+      () => {
+        if (generation === planGeneration) setPlanFailed(true);
+      },
+    );
+  }
+  function retryWorkPlan() {
+    planRequestKey = null;
+    planGeneration += 1;
+    requestWorkPlan();
+  }
+  createTrackedEffect(() => {
+    const active = props.active;
+    const bot = props.botId();
+    const current = workPlan();
+    const entries = current?.entries ?? null;
+    const updatedAt = current?.summary.updated_at ?? null;
+    if (!active || bot === "" || current === null || entries !== null) {
+      planGeneration += 1;
+      planRequestKey = null;
+      setPlanFailed(false);
+      return;
+    }
+    void updatedAt;
+    requestWorkPlan();
+  });
+  const workState = () =>
+    workProgressStateOf({
+      surface: "chat",
+      chatStatus: props.status(),
+    });
   const actions = () => props.activity()?.actions ?? [];
   const lastAction = () => {
     const list = actions();
@@ -426,7 +468,7 @@ export default function ActivityTab(props: ActivityTabProps) {
   };
   const allEmpty = () =>
     props.status() === "idle" &&
-    plan().length === 0 &&
+    workPlan() === null &&
     actions().length === 0 &&
     failure() === null &&
     !showEntry() &&
@@ -498,41 +540,21 @@ export default function ActivityTab(props: ActivityTabProps) {
                   : (props.computer()?.name ?? t("common.loading"))}
               </span>
             </Row>
-            <Show when={plan().length > 0}>
-              <button
-                type="button"
-                class="bot-activity__plan"
-                aria-expanded={planOpen() ? "true" : "false"}
-                aria-controls={planOpen() ? planId : undefined}
-                onClick={() => setPlanOpen(!planOpen())}
-              >
-                <span class="bot-activity__row-label">{t("bot.activity.plan")}</span>
-                <span class="bot-activity__row-value">
-                  <span>{t("chat.activity.progress", { done: done(), total: plan().length })}</span>
-                  <Icon
-                    name={planOpen() ? "chevron-up" : "chevron-down"}
-                    size="sm"
-                    class="bot-activity__chev"
+            <Show when={workPlan()}>
+              {(current) => (
+                <div class="bot-activity__work" data-bot-activity-work="true">
+                  <WorkProgressList
+                    summary={current().summary}
+                    entries={current().entries}
+                    state={workState()}
+                    embedded
+                    showHeading
+                    now={now()}
+                    entriesFailed={planFailed()}
+                    onRetryEntries={retryWorkPlan}
                   />
-                </span>
-              </button>
-              <Show when={planOpen()}>
-                <ol class="bot-plan" id={planId}>
-                  <For each={plan()}>
-                    {(entry) => (
-                      <li class={`bot-plan__entry bot-plan__entry--${entry.state}`}>
-                        <span class="bot-plan__mark" aria-hidden="true">
-                          <Show when={entry.state === "done"}>
-                            <Icon name="check" size="sm" />
-                          </Show>
-                        </span>
-                        <span class="bot-plan__title">{entry.title}</span>
-                        <span class="bot-plan__state">{planStateOf(entry.state)}</span>
-                      </li>
-                    )}
-                  </For>
-                </ol>
-              </Show>
+                </div>
+              )}
             </Show>
             <Show when={failureText()}>
               {(reason) => (

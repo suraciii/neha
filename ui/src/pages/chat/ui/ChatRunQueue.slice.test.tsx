@@ -226,7 +226,6 @@ async function mountSingleChat(setup?: (space: FakeSpace) => void) {
         onCreateBoard: () => {},
         onOpenBoardTask: () => {},
         onOpenRun: () => {},
-        onOpenPlan: () => {},
         onOpenPlugins: () => {},
         onOpenModelsSettings: () => {},
         onOpenPersonalModelsSettings: () => {},

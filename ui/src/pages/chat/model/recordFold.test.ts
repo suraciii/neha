@@ -1,6 +1,7 @@
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Bot, RecordEvent } from "@/shared/api";
+import { createWorkPlanStore } from "@/shared/lib/chat";
 import { createAttentionRuntime } from "./attentionRuntime";
 import { handleRecordEvent } from "./recordFold";
 import type { RecordHost } from "./recordHost";
@@ -693,7 +694,6 @@ function subagentHost() {
   const noteSubagent = vi.fn();
   const forgetSubagent = vi.fn();
   const settle = vi.fn();
-  const forgetPlan = vi.fn();
   const forgetRunIntents = vi.fn();
   const draft = {
     pending: {},
@@ -739,7 +739,6 @@ function subagentHost() {
       noteSubagentStatus,
       noteStartedAt,
       forgetRunIntents,
-      forgetPlan,
     },
     chat: { computers: [] },
     computers: {
@@ -761,7 +760,6 @@ function subagentHost() {
     noteSubagent,
     forgetSubagent,
     settle,
-    forgetPlan,
     forgetRunIntents,
   };
 }
@@ -986,7 +984,6 @@ describe("Subagent key nodes in the parent Run's activity", () => {
       );
       expect(world.noteSubagentStatus).toHaveBeenCalledWith("child-1", nodeStatus);
       expect(world.forgetSubagent).toHaveBeenCalledWith("child-1");
-      expect(world.forgetPlan).toHaveBeenCalledWith("child-1");
     }
   });
 });
@@ -2062,7 +2059,6 @@ describe("Group Thread live message routing", () => {
         noteSubagentStatus: vi.fn(),
         noteStartedAt: vi.fn(),
         forgetRunIntents: vi.fn(),
-        forgetPlan: vi.fn(),
         forgetRunProcessLabels: vi.fn(),
       },
       chat: { ...emptyChatState(), computers: [] },
@@ -2326,201 +2322,218 @@ describe("Summon attention refreshes", () => {
 });
 
 describe("work progress events", () => {
-  it("updates the active Run's plan and clears the surface's plan", () => {
-    const activity = createRunActivity({
-      activeId: () => "h1",
-      runChatOf: (run) => (run === "r1" ? "h1" : "h2"),
-      runThreadOf: () => undefined,
-      botOf: () => "b1",
-      usageOf: () => null,
-    });
-    activity.setActivity({
-      run: "r1",
-      bot: "b1",
-      step: 0,
-      actions: [],
-      plan: [],
-      files: [],
-      error: null,
-      usage: null,
-    });
+  function workPlanHost(active = "h1") {
+    const store = createWorkPlanStore();
+    const noteActing = vi.fn();
+    const settleRacedWait = vi.fn();
+    const markDirty = vi.fn();
     const setRunEvents = vi.fn();
     const stub = {
       notifications: { applyEvent: () => false },
       desktop: { notify: vi.fn() },
+      automation: { applyEvent: () => false },
       accountId: () => "u1",
-      activeId: () => "h1",
+      activeId: () => active,
+      isBoardConversation: () => false,
+      cache: { markDirty },
       registry: {
-        isSubagent: () => false,
-        chatOf: (run: string) => (run === "r1" ? "h1" : "h2"),
-        noteActing: vi.fn(),
+        isSubagent: (run: string) => run === "r-sub",
+        chatOf: (run: string) => (run === "r1" ? "h1" : run === "r2" ? "h2" : "g1"),
+        noteActing,
       },
       run: {
-        keepsRun: (run: string) => run === "r1",
-        isQuiet: () => false,
-        settleRacedWait: vi.fn(),
+        isQuiet: (run: string) => run === "r-quiet",
+        settleRacedWait,
       },
-      activity,
+      workPlans: store,
       setRunEvents,
     } as unknown as RecordHost;
-    const workPlan = (data: Record<string, unknown>): RecordEvent =>
-      ({
-        seq: "10",
-        kind: "neha.work_plan.updated",
-        version: 1,
-        at: "2026-01-02T10:00:00.000Z",
-        author: { kind: "bot", id: "b1" },
-        acting: "u1",
-        data: { chat: "h1", ...data },
-      }) as unknown as RecordEvent;
+    return { host: stub, store, noteActing, settleRacedWait, markDirty, setRunEvents };
+  }
 
+  function workPlanEvent(
+    data: Record<string, unknown>,
+    options: {
+      seq?: string;
+      author?: { kind: "bot" | "user"; id: string };
+      acting?: string | null;
+    } = {},
+  ): RecordEvent {
+    const author = options.author ?? { kind: "bot", id: "b1" };
+    return {
+      seq: options.seq ?? "10",
+      kind: "neha.work_plan.updated",
+      version: 1,
+      at: "2026-01-02T10:00:00.000Z",
+      author,
+      acting: options.acting === undefined ? "u1" : options.acting,
+      data: { chat: "h1", ...data },
+    } as unknown as RecordEvent;
+  }
+
+  it("applies work plan updates to the shared store and clears a surface with an empty list", () => {
+    const world = workPlanHost();
     handleRecordEvent(
-      stub,
-      workPlan({
+      world.host,
+      workPlanEvent({
         run: "r1",
-        step: 1,
-        call: "call-1",
         entries: [{ title: "Ship the fix", state: "doing", note: "tests green" }],
       }),
     );
     flush();
-    expect(activity.planOf("r1")).toEqual([
+    expect(world.store.summaryOf("h1", null)).toMatchObject({
+      done: 0,
+      total: 1,
+      doing_count: 1,
+      current_title: "Ship the fix",
+    });
+    expect(world.store.planOf("h1", null)?.entries).toEqual([
       { title: "Ship the fix", state: "doing", note: "tests green" },
     ]);
-    expect(activity.activity()?.plan).toEqual([
-      { title: "Ship the fix", state: "doing", note: "tests green" },
-    ]);
-    expect(setRunEvents).toHaveBeenCalled();
+    expect(world.store.updatesOf("h1", null)).toHaveLength(1);
+    expect(world.noteActing).toHaveBeenCalledWith("r1", "u1");
+    expect(world.settleRacedWait).toHaveBeenCalledWith("r1");
+    expect(world.setRunEvents).toHaveBeenCalled();
 
-    // Another Chat's Run is not the active Run of the open Chat.
+    // A surface in another, inactive Chat still lands in the store and marks
+    // that Chat's cache dirty.
     handleRecordEvent(
-      stub,
-      workPlan({
-        chat: "h2",
-        run: "r2",
-        step: 1,
-        call: "call-2",
-        entries: [{ title: "Other work", state: "pending" }],
-      }),
+      world.host,
+      workPlanEvent(
+        { chat: "h2", run: "r2", entries: [{ title: "Other work", state: "pending" }] },
+        { seq: "11" },
+      ),
     );
     flush();
-    expect(activity.planOf("r2")).toEqual([]);
+    expect(world.store.summaryOf("h2", null)).toMatchObject({ done: 0, total: 1 });
+    expect(world.markDirty).toHaveBeenCalledWith("h2");
+    expect(world.store.summaryOf("h1", null)?.total).toBe(1);
 
-    // A surface clear names no Run and drops the open Chat's plan.
-    handleRecordEvent(stub, {
-      ...workPlan({ entries: [] }),
-      author: { kind: "user", id: "u1" },
-      acting: null,
-    } as unknown as RecordEvent);
+    // A surface clear with no Run drops only that surface's progress.
+    handleRecordEvent(
+      world.host,
+      workPlanEvent(
+        { entries: [] },
+        { seq: "12", author: { kind: "user", id: "u1" }, acting: null },
+      ),
+    );
     flush();
-    expect(activity.planOf("r1")).toEqual([]);
-    expect(activity.activity()?.plan).toEqual([]);
+    expect(world.store.summaryOf("h1", null)).toBeNull();
+    expect(world.store.planOf("h1", null)).toBeNull();
+    expect(world.store.hasSurface("h1", null)).toBe(true);
+    expect(world.store.summaryOf("h2", null)?.total).toBe(1);
   });
 
-  it("clears one Group Thread, clears a Bot's plan, and skips Subagents and quiet Runs", () => {
-    const activity = createRunActivity({
-      activeId: () => "g1",
-      runChatOf: (run) =>
-        run === "r1" || run === "r2" || run === "r-sub" || run === "r-quiet" ? "g1" : "g2",
-      runThreadOf: (run) => (run === "r1" ? "tA" : run === "r2" ? "tB" : undefined),
-      botOf: () => "b1",
-      usageOf: () => null,
-    });
-    const settleRacedWait = vi.fn();
-    const stub = {
-      notifications: { applyEvent: () => false },
-      desktop: { notify: vi.fn() },
-      accountId: () => "u1",
-      activeId: () => "g1",
-      registry: {
-        isSubagent: (run: string) => run === "r-sub",
-        chatOf: (run: string) =>
-          run === "r1" || run === "r2" || run === "r-sub" || run === "r-quiet" ? "g1" : "g2",
-        noteActing: vi.fn(),
-      },
-      run: {
-        keepsRun: () => true,
-        isQuiet: (run: string) => run === "r-quiet",
-        settleRacedWait,
-      },
-      activity,
-      setRunEvents: vi.fn(),
-    } as unknown as RecordHost;
-    const workPlan = (
-      data: Record<string, unknown>,
-      author: { kind: "bot" | "user"; id: string } = { kind: "bot", id: "b1" },
-    ): RecordEvent =>
+  it("keeps Group Thread surfaces separate and skips Subagent and quiet Runs", () => {
+    const world = workPlanHost("g1");
+    handleRecordEvent(
+      world.host,
+      workPlanEvent(
+        { chat: "g1", thread: "tA", run: "r1", entries: [{ title: "Thread A", state: "doing" }] },
+        { seq: "10" },
+      ),
+    );
+    handleRecordEvent(
+      world.host,
+      workPlanEvent(
+        { chat: "g1", thread: "tB", run: "r2", entries: [{ title: "Thread B", state: "doing" }] },
+        { seq: "11" },
+      ),
+    );
+    flush();
+    expect(world.store.planOf("g1", "tA")?.entries).toEqual([
+      { title: "Thread A", state: "doing" },
+    ]);
+    expect(world.store.planOf("g1", "tB")?.entries).toEqual([
+      { title: "Thread B", state: "doing" },
+    ]);
+    expect(world.settleRacedWait).toHaveBeenCalledWith("r1");
+    expect(world.settleRacedWait).toHaveBeenCalledWith("r2");
+
+    // A human clear of Thread A drops only Thread A's progress.
+    handleRecordEvent(
+      world.host,
+      workPlanEvent(
+        { chat: "g1", thread: "tA", entries: [] },
+        { seq: "12", author: { kind: "user", id: "u1" }, acting: null },
+      ),
+    );
+    flush();
+    expect(world.store.summaryOf("g1", "tA")).toBeNull();
+    expect(world.store.planOf("g1", "tB")?.entries).toEqual([
+      { title: "Thread B", state: "doing" },
+    ]);
+
+    // Subagent and quiet Runs settle a raced wait but never write the store.
+    handleRecordEvent(
+      world.host,
+      workPlanEvent(
+        {
+          chat: "g1",
+          thread: "tB",
+          run: "r-sub",
+          entries: [{ title: "Subagent work", state: "done" }],
+        },
+        { seq: "13" },
+      ),
+    );
+    handleRecordEvent(
+      world.host,
+      workPlanEvent(
+        {
+          chat: "g1",
+          thread: "tB",
+          run: "r-quiet",
+          entries: [{ title: "Quiet work", state: "done" }],
+        },
+        { seq: "14" },
+      ),
+    );
+    flush();
+    expect(world.store.planOf("g1", "tB")?.entries).toEqual([
+      { title: "Thread B", state: "doing" },
+    ]);
+    expect(world.store.updatesOf("g1", "tB")).toHaveLength(1);
+    expect(world.settleRacedWait).toHaveBeenCalledWith("r-sub");
+    expect(world.settleRacedWait).toHaveBeenCalledWith("r-quiet");
+    expect(world.store.hasSurface("g1", null)).toBe(false);
+  });
+
+  it("ignores legacy neha.run.planned without changing work progress", () => {
+    const world = workPlanHost();
+    handleRecordEvent(
+      world.host,
+      workPlanEvent({ run: "r1", entries: [{ title: "Current", state: "doing" }] }),
+    );
+    flush();
+    const beforeSummary = world.store.summaryOf("h1", null);
+    const beforePlan = world.store.planOf("h1", null);
+    const beforeUpdates = world.store.updatesOf("h1", null);
+
+    const legacyPlan = (data: Record<string, unknown>, seq: string): RecordEvent =>
       ({
-        seq: "10",
-        kind: "neha.work_plan.updated",
+        seq,
+        kind: "neha.run.planned",
         version: 1,
-        at: "2026-01-02T10:00:00.000Z",
-        author,
-        acting: author.kind === "bot" ? "u1" : null,
-        data: { chat: "g1", ...data },
+        at: "2026-01-02T10:01:00.000Z",
+        author: { kind: "bot", id: "b1" },
+        acting: "u1",
+        data,
       }) as unknown as RecordEvent;
 
     handleRecordEvent(
-      stub,
-      workPlan({
-        run: "r1",
-        thread: "tA",
-        step: 1,
-        call: "call-1",
-        entries: [{ title: "Thread A", state: "doing" }],
-      }),
+      world.host,
+      legacyPlan({ chat: "h1", run: "r1", entries: [{ title: "Legacy", state: "done" }] }, "11"),
     );
     handleRecordEvent(
-      stub,
-      workPlan({
-        run: "r2",
-        thread: "tB",
-        step: 1,
-        call: "call-2",
-        entries: [{ title: "Thread B", state: "doing" }],
-      }),
+      world.host,
+      legacyPlan({ chat: "h2", run: "r2", entries: [{ title: "Legacy", state: "done" }] }, "12"),
     );
     flush();
-    expect(activity.planOf("r1")).toEqual([{ title: "Thread A", state: "doing" }]);
-    expect(activity.planOf("r2")).toEqual([{ title: "Thread B", state: "doing" }]);
-    expect(settleRacedWait).toHaveBeenCalledWith("r1");
-    expect(settleRacedWait).toHaveBeenCalledWith("r2");
 
-    // A human clear of Thread A drops only Thread A's plan.
-    handleRecordEvent(stub, workPlan({ thread: "tA", entries: [] }, { kind: "user", id: "u1" }));
-    flush();
-    expect(activity.planOf("r1")).toEqual([]);
-    expect(activity.planOf("r2")).toEqual([{ title: "Thread B", state: "doing" }]);
-
-    // A Bot mid-run empty list clears its own Run's plan.
-    handleRecordEvent(
-      stub,
-      workPlan({ run: "r2", thread: "tB", step: 2, call: "call-3", entries: [] }),
-    );
-    flush();
-    expect(activity.planOf("r2")).toEqual([]);
-
-    // Subagent and quiet Runs never feed the open surface's plan.
-    handleRecordEvent(
-      stub,
-      workPlan({
-        run: "r-sub",
-        step: 1,
-        call: "call-4",
-        entries: [{ title: "Subagent work", state: "doing" }],
-      }),
-    );
-    handleRecordEvent(
-      stub,
-      workPlan({
-        run: "r-quiet",
-        step: 1,
-        call: "call-5",
-        entries: [{ title: "Quiet work", state: "doing" }],
-      }),
-    );
-    flush();
-    expect(activity.planOf("r-sub")).toEqual([]);
-    expect(activity.planOf("r-quiet")).toEqual([]);
+    expect(world.store.summaryOf("h1", null)).toEqual(beforeSummary);
+    expect(world.store.planOf("h1", null)).toEqual(beforePlan);
+    expect(world.store.updatesOf("h1", null)).toEqual(beforeUpdates);
+    expect(world.store.hasSurface("h2", null)).toBe(false);
   });
 });

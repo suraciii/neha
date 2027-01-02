@@ -14,7 +14,6 @@ import type {
   BotPicture,
   Computer,
   FileSummary,
-  PlanState,
   RunActivity,
   SubagentActivity,
   ToolAction,
@@ -68,8 +67,7 @@ import {
   normalizeFreeIntent,
 } from "../model/actionIntent";
 import { isComputerTool } from "../model/computer";
-import { planStateOf } from "../model/planPeek";
-import { planProgress, runFailure } from "../model/runs";
+import { runFailure } from "../model/runs";
 import type { DirectInspectTarget } from "../model/surface";
 import "./ActivityCard.css";
 
@@ -111,10 +109,6 @@ export interface ActivityCardProps {
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
   // Opens one action or the Run's usage in the direct inspection sheet.
   onInspect?: (run: string, target: DirectInspectTarget, trigger: HTMLElement) => void;
-  // The single Chat's live jobline with a real plan opens the plan quick look.
-  // The original inline actions, Files, and Subagents stay reachable through a
-  // separate control when the Run has them.
-  onOpenPlan?: (run: string, trigger: HTMLElement) => void;
   // A failed Run that looks like a Model or Provider problem offers the
   // Settings → Models shortcut beside its reason.
   onOpenSettingsModels?: () => void;
@@ -197,10 +191,6 @@ function markClass(status: ToolAction["status"]): string {
   if (status === "succeeded") return "succeeded";
   if (status === "failed") return "failed";
   return "unknown";
-}
-
-function planEntryClass(state: PlanState, completed = false): string {
-  return state === "doing" && completed ? "stale" : state;
 }
 
 // The event time of one action or Subagent node, when it carries a valid one.
@@ -676,12 +666,8 @@ export default function ActivityCard(props: ActivityCardProps) {
   const panelId = createUniqueId();
   const narrow = createNarrowViewport();
   const finePointer = createFinePointer();
-  const plan = () => props.activity.plan;
-  const progress = createMemo(() => planProgress(plan()));
-  const done = () => progress().done;
-  const total = () => progress().total;
-  // A Group's non-acting viewer sees only coarse state: no plan, actions,
-  // Files, or failure details of someone else's Run.
+  // A Group's non-acting viewer sees only coarse state: no work progress,
+  // actions, Files, or failure details of someone else's Run.
   const observer = () => Boolean(props.showBot) && !props.onOpenRun;
   // Why the Run failed: its own reason, else the last action that failed. Only
   // a failed Run names a failure reason; an intermediate tool error during a
@@ -1006,21 +992,9 @@ export default function ActivityCard(props: ActivityCardProps) {
         return { text: t("chat.activity.resumedAfterRestart"), kind: "immediate" };
       }
       const after = afterActionSummary();
-      const doing = plan().find((entry) => entry.state === "doing");
-      if (doing && done() > 0) {
-        return {
-          text: t("chat.activity.planDoing", {
-            title: doing.title,
-            done: done(),
-            total: total(),
-          }),
-          kind: "immediate",
-        };
-      }
       if (after) {
         return { text: t("chat.activity.afterAction", { summary: after }), kind: "immediate" };
       }
-      if (doing) return { text: doing.title, kind: "immediate" };
       return { text: t("chat.activity.thinking"), kind: "immediate" };
     }
     if (props.stopped) {
@@ -1036,7 +1010,7 @@ export default function ActivityCard(props: ActivityCardProps) {
   const title = () => rawTitle().text;
 
   // Keep a running action title on screen for at least 150ms when it changes
-  // to another running title; plan, after-action, resumed, failure, stop,
+  // to another running title; work progress, after-action, resumed, failure, stop,
   // completion, waking, user-active, and locale changes replace it immediately.
   const [shownTitle, setShownTitle] = createSignal(untrack(title));
   let titleShownAt = Date.now();
@@ -1092,17 +1066,7 @@ export default function ActivityCard(props: ActivityCardProps) {
     (props.activity.subagents?.length ?? 0) > 0 ||
     (props.activity.webActivities?.length ?? 0) > 0 ||
     props.activity.files.length > 0;
-  const hasDetails = () => !observer() && (total() > 0 || inlineExtras());
-
-  // A live plan-bearing jobline opens the plan quick look. The original inline
-  // panel stays for actions, Files, Subagents, and a failure reason, so nothing
-  // the reader could see before becomes unreachable.
-  const planPeek = () =>
-    props.jobline === true &&
-    props.onOpenPlan !== undefined &&
-    !props.voiceJobline &&
-    working() &&
-    plan().length > 0;
+  const hasDetails = () => !observer() && inlineExtras();
   const toggleDetails = () => props.onExpandChange?.(!props.expanded);
 
   // The elapsed clock runs only while the Run works, and only after 10s does
@@ -1811,7 +1775,7 @@ export default function ActivityCard(props: ActivityCardProps) {
         >
           <Button
             variant="ghost"
-            class={planPeek() ? "activity__head activity__head--plan" : "activity__head"}
+            class="activity__head"
             ariaLabel={
               categorySummary()
                 ? props.showBot
@@ -1819,32 +1783,13 @@ export default function ActivityCard(props: ActivityCardProps) {
                   : completedFullTitle()
                 : undefined
             }
-            ariaHasPopup={planPeek() ? "dialog" : undefined}
-            ariaExpanded={planPeek() ? undefined : props.expanded}
-            ariaControls={planPeek() ? undefined : panelId}
-            onClick={(event) => {
-              if (planPeek()) props.onOpenPlan?.(props.activity.run, event.currentTarget);
-              else toggleDetails();
-            }}
+            ariaExpanded={props.expanded}
+            ariaControls={panelId}
+            onClick={toggleDetails}
           >
             <Summary />
-            <Icon
-              name={planPeek() ? "chevron-right" : "chevron-down"}
-              size="sm"
-              class="activity__chev"
-            />
+            <Icon name="chevron-down" size="sm" class="activity__chev" />
           </Button>
-          <Show when={planPeek() && (inlineExtras() || props.expanded)}>
-            <Button
-              variant="ghost"
-              class="activity__plan-details"
-              ariaExpanded={props.expanded}
-              ariaControls={panelId}
-              onClick={toggleDetails}
-            >
-              {props.expanded ? t("approval.showLess") : t("runDetails.viewDetails")}
-            </Button>
-          </Show>
         </Show>
       </div>
       <Show when={working() && !observer() && (props.activity.windowPreviews?.length ?? 0) > 0}>
@@ -1938,39 +1883,6 @@ export default function ActivityCard(props: ActivityCardProps) {
             <p class="activity__full-kinds" data-activity-full-kinds aria-hidden="true">
               {categoriesText()}
             </p>
-          </Show>
-          <Show when={!planPeek() && plan().length > 0}>
-            <p class="activity__label">
-              <span>{t("chat.activity.plan")}</span>
-              <span class="activity__label-count">
-                {t("chat.activity.plan.count", { done: done(), total: total() })}
-              </span>
-            </p>
-            <ol class="activity__plan" aria-label={t("chat.activity.plan")}>
-              <For each={plan()}>
-                {(entry) => (
-                  <li
-                    class={`activity__plan-entry activity__plan-entry--${planEntryClass(
-                      entry.state,
-                      props.activity.completed === true,
-                    )}`}
-                  >
-                    <span class="activity__plan-mark" aria-hidden="true">
-                      <Show
-                        when={entry.state === "done"}
-                        fallback={<i class="activity__plan-dot" />}
-                      >
-                        <Icon name="check" size="sm" />
-                      </Show>
-                    </span>
-                    <span class="activity__plan-title">{entry.title}</span>
-                    <span class="activity__plan-state">
-                      {planStateOf(entry.state, props.activity.completed === true)}
-                    </span>
-                  </li>
-                )}
-              </For>
-            </ol>
           </Show>
           <div class="activity__stream">
             <Show when={earlierCount() > 0 && !earlierOpen()}>

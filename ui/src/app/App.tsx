@@ -81,7 +81,6 @@ import {
   emptyChatState,
   type GroupAction,
   GroupActionDialog,
-  PlanPeekView,
   RunDetailsView,
   setDraft,
   unavailableTemplatePluginNames,
@@ -2284,7 +2283,6 @@ export default function App() {
           requestPreferencesAnchor("concurrency");
           openSettingsLink("preferences");
         },
-        onOpenPlan: runDetails.openPlan,
         onOpenPlugins: () => openPluginsTab("added"),
         onOpenModelsSettings: openModelsSettings,
         onOpenPersonalModelsSettings: openPersonalModelsSettings,
@@ -2636,6 +2634,7 @@ export default function App() {
                                 publicPagesEnabled={publicPagesEnabled()}
                                 conversationCache={chatRuntime.conversationCache}
                                 threadCache={chatRuntime.threadCache}
+                                workPlans={chatRuntime.workPlans}
                                 offline={offline()}
                                 suspended={triageSuspended()}
                                 onTriageState={(state) => setTriageReturn(state)}
@@ -2782,6 +2781,7 @@ export default function App() {
                                   onClearBoardReveal={clearBoardReveal}
                                   account={account}
                                   commands={commands}
+                                  workPlans={chatRuntime.workPlans}
                                   detailCache={boards.detailCache}
                                   storeTasks={boards.tasks}
                                   storeTasksLoaded={boards.tasksLoaded}
@@ -2900,6 +2900,44 @@ export default function App() {
                                           : null,
                                       };
                                     },
+                                    workPlan: () => {
+                                      const bot = chatState.pageBot;
+                                      if (bot === null) return null;
+                                      const chatId =
+                                        chatState.activeChat?.bot === bot.id
+                                          ? chatState.activeChat.id
+                                          : (chatState.chats.find((known) => known.bot === bot.id)
+                                              ?.id ?? null);
+                                      if (chatId === null) return null;
+                                      const summary = chatRuntime.workPlans.summaryOf(chatId, null);
+                                      if (!summary) return null;
+                                      const plan = chatRuntime.workPlans.planOf(chatId, null);
+                                      return { summary, entries: plan?.entries ?? null };
+                                    },
+                                    ensureWorkPlan: async (botId) => {
+                                      const store = chatRuntime.workPlans;
+                                      const chatId =
+                                        chatState.activeChat?.bot === botId
+                                          ? chatState.activeChat.id
+                                          : (chatState.chats.find((known) => known.bot === botId)
+                                              ?.id ?? null);
+                                      if (chatId === null) return false;
+                                      if (store.planOf(chatId, null) !== null) return true;
+                                      const token = store.beginRead(chatId, null);
+                                      try {
+                                        const opened = await commands.command("chat_open", {
+                                          bot: botId,
+                                        });
+                                        if (opened.chat.id !== chatId) return false;
+                                        store.applyRead(token, {
+                                          plan: opened.work_plan ?? null,
+                                          summary: opened.chat.work_plan_summary ?? null,
+                                        });
+                                        return store.planOf(chatId, null) !== null;
+                                      } catch {
+                                        return false;
+                                      }
+                                    },
                                   }}
                                   actions={chatRuntime}
                                   nav={{
@@ -2963,42 +3001,24 @@ export default function App() {
                                 <Show
                                   when={runDetails.inspect()}
                                   fallback={
-                                    <Show
-                                      when={runDetails.plan()}
-                                      fallback={
-                                        <Loading fallback={null}>
-                                          <RunDetailsView
-                                            run={run}
-                                            focusAction={runDetails.focusAction()}
-                                            commands={commands}
-                                            computers={chatState.computers}
-                                            bots={chatState.bots}
-                                            viewerIsAdmin={
-                                              account().role === "owner" ||
-                                              account().role === "admin"
-                                            }
-                                            onClose={runDetails.close}
-                                            onBack={runDetails.back}
-                                            hasParent={runDetails.hasParent()}
-                                            initialScrollTop={runDetails.restoreScroll()}
-                                            onOpenRun={runDetails.open}
-                                            onOpenSettingsModels={openModelsSettings}
-                                          />
-                                        </Loading>
-                                      }
-                                    >
-                                      {(source) => (
-                                        <Loading fallback={null}>
-                                          <PlanPeekView
-                                            run={run}
-                                            source={source()}
-                                            initialScrollTop={runDetails.restoreScroll()}
-                                            onViewRun={runDetails.viewRunFromPlan}
-                                            onClose={runDetails.close}
-                                          />
-                                        </Loading>
-                                      )}
-                                    </Show>
+                                    <Loading fallback={null}>
+                                      <RunDetailsView
+                                        run={run}
+                                        focusAction={runDetails.focusAction()}
+                                        commands={commands}
+                                        computers={chatState.computers}
+                                        bots={chatState.bots}
+                                        viewerIsAdmin={
+                                          account().role === "owner" || account().role === "admin"
+                                        }
+                                        onClose={runDetails.close}
+                                        onBack={runDetails.back}
+                                        hasParent={runDetails.hasParent()}
+                                        initialScrollTop={runDetails.restoreScroll()}
+                                        onOpenRun={runDetails.open}
+                                        onOpenSettingsModels={openModelsSettings}
+                                      />
+                                    </Loading>
                                   }
                                 >
                                   {(target) => (
@@ -3297,6 +3317,7 @@ export default function App() {
                                 initialTitle={card.initialTitle}
                                 focusMessage={card.options.focusMessage ?? null}
                                 threadCache={chatRuntime.threadCache}
+                                workPlans={chatRuntime.workPlans}
                                 connectionUncertain={chatRuntime.connectionUncertain()}
                                 account={account()}
                                 boards={taskDialogBoards()}

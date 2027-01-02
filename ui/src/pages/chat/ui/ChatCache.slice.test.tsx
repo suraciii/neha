@@ -215,7 +215,6 @@ async function mountCacheChat(
         onCreateBoard: () => {},
         onOpenBoardTask: () => {},
         onOpenRun: () => {},
-        onOpenPlan: () => {},
         onOpenPlugins: () => {},
         onOpenModelsSettings: () => {},
         onOpenPersonalModelsSettings: () => {},

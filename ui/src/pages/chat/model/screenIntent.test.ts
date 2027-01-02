@@ -20,7 +20,7 @@ function action(overrides: Partial<ToolAction> & { action: string }): ToolAction
 }
 
 function activity(run: string, actions: ToolAction[], bot: string | null = null): RunActivity {
-  return { run, bot, step: 1, actions, plan: [], files: [], error: null, usage: null };
+  return { run, bot, step: 1, actions, files: [], error: null, usage: null };
 }
 
 describe("screenIntentOf", () => {

@@ -4,7 +4,7 @@ import { cleanup } from "@solidjs/testing-library";
 import type { JSX } from "@solidjs/web";
 import { createSignal, flush } from "solid-js";
 import { afterEach, vi } from "vitest";
-import type { Account, Bot, Commands, TaskState, TaskView } from "@/shared/api";
+import type { Account, Bot, Commands, TaskState, TaskView, WorkPlanSummary } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import {
   noTaskFilter,
@@ -72,6 +72,7 @@ export interface HarnessProps {
   barActions?: JSX.Element;
   filterInfo?: JSX.Element;
   liveOf?: (task: TaskView) => TaskLiveInfo | null;
+  workPlanOf?: (task: TaskView) => WorkPlanSummary | null;
   notRunningCount?: number;
   isTaskNotRunning?: (task: TaskView) => boolean;
   account?: Account;
@@ -131,6 +132,7 @@ export function Harness(props: HarnessProps) {
           requestEntries={props.requestEntries}
           dependentsByTask={props.dependentsByTask}
           liveOf={props.liveOf}
+          workPlanOf={props.workPlanOf}
           sourceOf={props.sourceOf}
           attachmentOf={props.attachmentOf}
           emptyTitle={props.emptyTitle}

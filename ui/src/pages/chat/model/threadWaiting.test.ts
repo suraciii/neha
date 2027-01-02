@@ -67,7 +67,6 @@ function activity(run: string, action: string, threadId?: string): RunActivity {
     run,
     step: 1,
     actions: [{ action } as RunActivity["actions"][number]],
-    plan: [],
     files: [],
     error: null,
     usage: null,

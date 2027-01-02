@@ -34,6 +34,7 @@ import {
   insertDictationText,
 } from "@/shared/dictation";
 import { t } from "@/shared/i18n";
+import type { WorkPlanStore } from "@/shared/lib/chat";
 import { isAudienceApproval, messageFiles } from "@/shared/lib/chat";
 import { computerCanControl, localComputerNeedsDirectAssistance } from "@/shared/lib/computers";
 import { isSoloOwnerBoard, isSoloOwnerContainer } from "@/shared/lib/domain";
@@ -128,6 +129,7 @@ export interface ConversationSliceProps {
   boards?: BoardView[];
   vaultEntries?: VaultEntry[];
   tasks?: TaskView[];
+  workPlans?: WorkPlanStore;
   pageEvents?: number;
   active?: boolean;
   pending?: boolean;
@@ -878,6 +880,20 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                                     currentGroupId={props.item.conversationId}
                                     currentThreadId={props.item.threadId ?? null}
                                     onOpenTaskDetail={props.actions.openTaskRef}
+                                    workPlanOf={(group, thread, task) => {
+                                      const store = props.workPlans;
+                                      if (store?.hasSurface(group, thread)) {
+                                        return store.summaryOf(group, thread);
+                                      }
+                                      const known = task
+                                        ? props.tasks?.find((entry) => entry.task === task)
+                                        : props.tasks?.find(
+                                            (entry) =>
+                                              entry.thread === thread ||
+                                              entry.root_message === thread,
+                                          );
+                                      return known?.work_plan_summary ?? null;
+                                    }}
                                     canPromote={false}
                                     onOpenTaskRef={props.actions.openTaskRef}
                                     onOpenAction={props.actions.openAction}

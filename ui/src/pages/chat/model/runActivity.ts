@@ -1,8 +1,6 @@
 import type { Accessor } from "solid-js";
 import { createSignal } from "solid-js";
 import type {
-  PlanEntry,
-  PlanRead,
   RunActivity,
   ScreenIntent,
   SubagentActivity,
@@ -109,11 +107,6 @@ export function createRunActivity(deps: RunActivityDeps) {
   const [threadStoppedActivities, setThreadStoppedActivities] = createSignal<
     Record<string, RunActivity>
   >({});
-  // The newest plan the page knows for each Run, by Run. Work progress now
-  // belongs to the work surface and persists across Runs; until the surface UI
-  // replaces this map, the existing Activity card and PlanPeek read the plan
-  // of the active Run through it.
-  const [plans, setPlans] = createSignal<Record<string, PlanEntry[]>>({});
   // Intents from an ActionStarted the page saw before it followed the Run.
   // A reopened Chat can replay that event before its Run is selected, so the
   // start fact would otherwise be dropped; keeping only the safe intent lets
@@ -649,113 +642,6 @@ export function createRunActivity(deps: RunActivityDeps) {
     updateGroupActivity(run, update);
   }
 
-  // The plan the page knows for one Run, when it knows one.
-  function planOf(run: string): PlanEntry[] {
-    return plans()[run] ?? [];
-  }
-
-  // The Run replaced its plan. The record writes the whole list, so the newest
-  // word replaces what the page held; an empty list is a plan the Bot cleared.
-  function notePlan(run: string, entries: PlanEntry[]) {
-    planWords[run] = (planWords[run] ?? 0) + 1;
-    setPlans((current) => (current[run] === entries ? current : { ...current, [run]: entries }));
-    // The card shows the plan of the Run the page follows.
-    setActivity((current) => {
-      if (!current || current.run !== run) return current;
-      return withRunState(run, { ...current, plan: entries });
-    });
-    updateGroupActivity(run, (current) => (current ? { ...current, plan: entries } : current));
-  }
-
-  // A human cleared one work surface's progress. The clear event names no Run,
-  // so every Run the page knows for that Chat (and Thread, when named) drops
-  // its cached plan and its live card's plan.
-  function clearChatPlan(chat: string, thread: string | null = null) {
-    const matches = (run: string, row?: RunActivity | null) =>
-      deps.runChatOf(run) === chat &&
-      (thread === null || (row?.threadId ?? deps.runThreadOf?.(run)) === thread);
-    for (const run of Object.keys(planWords)) {
-      if (matches(run)) {
-        delete planWords[run];
-        delete planReads[run];
-      }
-    }
-    for (const run of Object.keys(planReads)) {
-      if (matches(run)) delete planReads[run];
-    }
-    setPlans((current) => {
-      let changed = false;
-      const next = { ...current };
-      for (const run of Object.keys(next)) {
-        if (!matches(run)) continue;
-        delete next[run];
-        changed = true;
-      }
-      return changed ? next : current;
-    });
-    const clearRow = (row: RunActivity | null): RunActivity | null => {
-      if (!row || !matches(row.run, row) || row.plan.length === 0) return row;
-      return withRunState(row.run, { ...row, plan: [] });
-    };
-    setActivity(clearRow);
-    setStoppedActivity(clearRow);
-    setGroupActivities((current) => {
-      let changed = false;
-      const next = { ...current };
-      for (const [run, row] of Object.entries(current)) {
-        if (!matches(run, row) || row.plan.length === 0) continue;
-        next[run] = withRunState(run, { ...row, plan: [] }) ?? row;
-        changed = true;
-      }
-      return changed ? next : current;
-    });
-    setThreadStoppedActivities((current) => {
-      let changed = false;
-      const next = { ...current };
-      for (const [key, row] of Object.entries(current)) {
-        if (!matches(row.run, row) || row.plan.length === 0) continue;
-        next[key] = withRunState(row.run, { ...row, plan: [] }) ?? row;
-        changed = true;
-      }
-      return changed ? next : current;
-    });
-  }
-
-  // How many plan words the record gave one Run, and the newest read the page
-  // sent about it. A read's answer adopts its plan only when no newer word and
-  // no newer read landed while it was on its way, so a list the record already
-  // replaced never comes back.
-  const planWords: Record<string, number> = {};
-  const planReads: Record<string, number> = {};
-
-  // Marks the start of one read about a Run's plan.
-  function beginPlanRead(run: string): PlanRead {
-    const read = (planReads[run] ?? 0) + 1;
-    planReads[run] = read;
-    return { run, read, word: planWords[run] ?? 0 };
-  }
-
-  // Takes a read's plan unless a newer word or read has landed since the read
-  // was sent.
-  function applyPlanRead(entries: PlanEntry[], sent: PlanRead) {
-    if (planReads[sent.run] !== sent.read) return;
-    if ((planWords[sent.run] ?? 0) !== sent.word) return;
-    setPlans((current) => ({ ...current, [sent.run]: entries }));
-  }
-
-  // A Run that ended takes its plan with it, so the map holds only Runs the page
-  // can still show.
-  function forgetPlan(run: string) {
-    delete planWords[run];
-    delete planReads[run];
-    setPlans((current) => {
-      if (!(run in current)) return current;
-      const next = { ...current };
-      delete next[run];
-      return next;
-    });
-  }
-
   // The Run asked a tool to do something.
   function startAction(
     run: string,
@@ -828,7 +714,6 @@ export function createRunActivity(deps: RunActivityDeps) {
         bot: deps.botOf(run) ?? null,
         step: 0,
         actions: [],
-        plan: planOf(run),
         files: [],
         error: null,
         usage: deps.usageOf(run),
@@ -1007,7 +892,6 @@ export function createRunActivity(deps: RunActivityDeps) {
     noteThreadStopped,
     retireThreadStopped,
     retireThreadStoppedForBot,
-    plans,
     setActivity,
     setGroupActivities,
     setStoppedActivity,
@@ -1017,12 +901,6 @@ export function createRunActivity(deps: RunActivityDeps) {
     noteWindowPreviews,
     restoreWindowPreviews,
     windowPreviewRevision,
-    planOf,
-    notePlan,
-    clearChatPlan,
-    beginPlanRead,
-    applyPlanRead,
-    forgetPlan,
     rememberActionIntent,
     cachedActionIntent,
     forgetActionIntent,

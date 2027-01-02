@@ -46,7 +46,6 @@ function activity(overrides: Partial<RunActivity> = {}): RunActivity {
     bot: "b1",
     step: 1,
     actions: [],
-    plan: [],
     files: [],
     error: null,
     usage: null,
@@ -165,7 +164,6 @@ interface RenderOptions {
   voiceJobline?: boolean;
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
   onInspect?: (run: string, target: DirectInspectTarget, trigger: HTMLElement) => void;
-  onOpenPlan?: (run: string, trigger: HTMLElement) => void;
   onOpenSettingsModels?: () => void;
   onContinue?: () => unknown;
   continueLabel?: string;
@@ -209,7 +207,6 @@ function renderCard(activityValue: RunActivity, options: RenderOptions = {}) {
       voiceJobline={options.voiceJobline}
       onOpenRun={options.onOpenRun}
       onInspect={options.onInspect}
-      onOpenPlan={options.onOpenPlan}
       onOpenSettingsModels={options.onOpenSettingsModels}
       onContinue={options.onContinue}
       continueLabel={options.continueLabel}
@@ -1099,11 +1096,6 @@ describe("ActivityCard running title dwell", () => {
     );
     flush();
     expect(titleOf(active.view)).toBe(t("chat.activity.userActive", { app: "Google Chrome" }));
-
-    const planned = dynamicCard(running("a1", "notes.md"));
-    planned.setValue(activity({ plan: [{ title: "Plan step", state: "doing" }] }));
-    flush();
-    expect(titleOf(planned.view)).toBe("Plan step");
   });
 });
 
@@ -1379,13 +1371,8 @@ describe("ActivityCard L0 phrase", () => {
     );
   });
 
-  it("prefers a running action over a morning plan and a finished action", () => {
+  it("prefers a running action over a finished action", () => {
     const value = activity({
-      plan: [
-        { title: "收集信息", state: "done" },
-        { title: "整理结果", state: "doing" },
-        { title: "交付", state: "pending" },
-      ],
       actions: [
         toolAction({ action: "a1", tool: "read_file", summary: "notes.md" }),
         toolAction({ action: "a2", tool: "shell", status: "running", summary: "检查配置" }),
@@ -1393,20 +1380,6 @@ describe("ActivityCard L0 phrase", () => {
     });
     const { view } = renderCard(value);
     expect(titleOf(view)).toBe(t("chat.activity.workingIntent", { intent: "检查配置" }));
-  });
-
-  it("names the plan's doing entry with its count when no action runs", () => {
-    const value = activity({
-      plan: [
-        { title: "收集信息", state: "done" },
-        { title: "整理结果", state: "doing" },
-        { title: "交付", state: "pending" },
-      ],
-    });
-    const { view } = renderCard(value);
-    expect(titleOf(view)).toBe(
-      t("chat.activity.planDoing", { title: "整理结果", done: 1, total: 3 }),
-    );
   });
 
   it("joins a finished action with the next thought, keeping the tool for an object summary", () => {
@@ -1608,7 +1581,7 @@ describe("ActivityCard localized L0 phrases", () => {
     }
   });
 
-  it("dedupes a leading 正在 on a free intent and keeps plan/afterAction priority", () => {
+  it("dedupes a leading 正在 on a free intent and keeps afterAction priority", () => {
     useLocale("zh-CN");
     const running = renderCard(
       activity({
@@ -1627,38 +1600,6 @@ describe("ActivityCard localized L0 phrases", () => {
     );
     expect(titleOf(finished.view)).toBe(
       t("chat.activity.afterAction", { summary: "检查部署配置" }),
-    );
-
-    const planned = renderCard(
-      activity({
-        plan: [{ title: "整理结果", state: "doing" }],
-        actions: [toolAction({ tool: "shell", status: "succeeded", summary: "正在检查部署配置" })],
-      }),
-    );
-    expect(titleOf(planned.view)).toBe(t("chat.activity.afterAction", { summary: "检查部署配置" }));
-
-    const plannedNoActions = renderCard(
-      activity({
-        plan: [
-          { title: "检查已有中间文件", state: "doing" },
-          { title: "生成教案", state: "pending" },
-        ],
-      }),
-    );
-    expect(titleOf(plannedNoActions.view)).toBe("检查已有中间文件");
-    expect(titleOf(plannedNoActions.view)).not.toContain("0/2");
-
-    const plannedProgress = renderCard(
-      activity({
-        plan: [
-          { title: "检查已有中间文件", state: "done" },
-          { title: "生成教案", state: "doing" },
-        ],
-        actions: [toolAction({ tool: "shell", status: "succeeded", summary: "正在检查部署配置" })],
-      }),
-    );
-    expect(titleOf(plannedProgress.view)).toBe(
-      t("chat.activity.planDoing", { title: "生成教案", done: 1, total: 2 }),
     );
 
     const processStart = renderCard(
@@ -3379,41 +3320,6 @@ describe("ActivityCard desktop app aggregation", () => {
   });
 });
 
-describe("ActivityCard plan states", () => {
-  it("weakens a leftover doing entry once the Run is completed", () => {
-    for (const locale of ["en-US", "zh-CN"] as const) {
-      useLocale(locale);
-      const completed = renderCard(
-        activity({
-          completed: true,
-          plan: [
-            { title: "Collect facts", state: "done" },
-            { title: "Summarize", state: "doing" },
-            { title: "Deliver", state: "pending" },
-          ],
-        }),
-        { expanded: true },
-      );
-      expect(cardText(completed.view)).toContain(t("chat.activity.plan.stale"));
-      expect(cardText(completed.view)).not.toContain(t("chat.activity.plan.doing"));
-      expect(completed.view.container.querySelector(".activity__plan-entry--stale")).not.toBeNull();
-      expect(completed.view.container.querySelector(".activity__plan-entry--doing")).toBeNull();
-      expect(completed.view.container.querySelector(".activity__plan-entry--done")).not.toBeNull();
-      expect(
-        completed.view.container.querySelector(".activity__plan-entry--pending"),
-      ).not.toBeNull();
-
-      const working = renderCard(activity({ plan: [{ title: "Summarize", state: "doing" }] }), {
-        expanded: true,
-      });
-      expect(cardText(working.view)).toContain(t("chat.activity.plan.doing"));
-      expect(cardText(working.view)).not.toContain(t("chat.activity.plan.stale"));
-      expect(working.view.container.querySelector(".activity__plan-entry--doing")).not.toBeNull();
-      expect(working.view.container.querySelector(".activity__plan-entry--stale")).toBeNull();
-    }
-  });
-});
-
 describe("ActivityCard live row and recovery", () => {
   it("shows the live line only while working and no action is running", () => {
     const next = renderCard(activity({ actions: [toolAction({ status: "succeeded" })] }), {
@@ -3423,7 +3329,8 @@ describe("ActivityCard live row and recovery", () => {
       t("chat.activity.thinkingNext"),
     );
 
-    const thinking = renderCard(activity({ plan: [{ title: "整理结果", state: "pending" }] }), {
+    // A file-only Run still has a details panel while it thinks.
+    const thinking = renderCard(activity({ files: ["f1"] }), {
       expanded: true,
     });
     expect(thinking.view.container.querySelector(".activity__live")?.textContent).toContain(
@@ -3705,7 +3612,6 @@ describe("ActivityCard live row and recovery", () => {
 
   it("keeps a Group observer at coarse state without someone else's details", () => {
     const value = activity({
-      plan: [{ title: "秘密计划", state: "doing" }],
       actions: [
         toolAction({
           action: "a1",
@@ -3823,9 +3729,7 @@ describe("ActivityCard offline reason", () => {
 
 describe("ActivityCard failure codes", () => {
   it("shortens the live jobline to a Run-details entry only during voice", () => {
-    const running = activity({
-      plan: [{ title: "Summarize", state: "doing" }],
-    });
+    const running = activity({});
     const idle = renderCard(running, { jobline: true });
     expect(titleOf(idle.view)).not.toBe(t("runDetails.viewProcess"));
     const voice = renderCard(running, { jobline: true, voiceJobline: true });
@@ -4216,7 +4120,6 @@ describe("ActivityCard queued Hosted Computer wake", () => {
     const onOpenComputers = vi.fn();
     const onContinue = vi.fn();
     const onOpenRun = vi.fn();
-    const onOpenPlan = vi.fn();
     const { view } = renderCard(queuedActivity(), {
       computers: [queuedComputer(), localComputer()],
       homeComputer: "p5",
@@ -4226,7 +4129,6 @@ describe("ActivityCard queued Hosted Computer wake", () => {
       onOpenComputers,
       onContinue,
       onOpenRun,
-      onOpenPlan,
     });
     vi.advanceTimersByTime(5000);
     flush();
@@ -4238,7 +4140,6 @@ describe("ActivityCard queued Hosted Computer wake", () => {
     expect(onOpenComputers).not.toHaveBeenCalled();
     expect(onContinue).not.toHaveBeenCalled();
     expect(onOpenRun).not.toHaveBeenCalled();
-    expect(onOpenPlan).not.toHaveBeenCalled();
     // Opening the Bot's settings left the Run working and the queue state untouched.
     expect(view.container.querySelector(".activity--working")).not.toBeNull();
     expect(view.container.querySelector(".activity--stopped")).toBeNull();

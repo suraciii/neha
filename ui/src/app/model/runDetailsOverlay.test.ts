@@ -1,22 +1,11 @@
 import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
-import type { PlanPeekSource } from "@/pages/chat";
 import { createRunDetailsOverlay } from "./runDetailsOverlay";
 
 afterEach(() => {
   history.replaceState({}, "");
   vi.restoreAllMocks();
 });
-
-function planSource(): PlanPeekSource {
-  return {
-    plan: () => [{ title: "Write the report", state: "doing" }],
-    active: () => true,
-    canStop: () => false,
-    stop: () => {},
-    stopping: () => false,
-  };
-}
 
 it("a session reset drops the open Run and its history marker", () => {
   const trigger = document.createElement("button");
@@ -310,40 +299,7 @@ it("restores only the Run from history, without its action", async () => {
   trigger.remove();
 });
 
-it("opens a plan quick look, then the Run over it, and returns to the plan", () => {
-  const trigger = document.createElement("button");
-  document.body.append(trigger);
-  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
-  let dispose!: () => void;
-  createRoot((stop) => {
-    dispose = stop;
-    overlay = createRunDetailsOverlay({ isMobile: () => false });
-  });
-  const source = planSource();
-  flush(() => overlay.openPlan("run-1", trigger, source));
-  expect(overlay.run()).toBe("run-1");
-  expect(overlay.view()).toBe("plan");
-  expect(overlay.plan()).toBe(source);
-  expect(overlay.hasParent()).toBe(false);
-
-  flush(() => overlay.viewRunFromPlan(trigger));
-  expect(overlay.view()).toBe("run");
-  expect(overlay.plan()).toBeNull();
-  expect(overlay.hasParent()).toBe(true);
-
-  flush(() => overlay.back());
-  expect(overlay.view()).toBe("plan");
-  expect(overlay.plan()).toBe(source);
-  expect(overlay.hasParent()).toBe(false);
-
-  flush(() => overlay.close());
-  expect(overlay.run()).toBeNull();
-  expect(overlay.plan()).toBeNull();
-  dispose();
-  trigger.remove();
-});
-
-it("reveals the live plan when the phone's system Back leaves the Run trace", async () => {
+it("opens a Forward history entry as the Run card", async () => {
   history.replaceState({}, "");
   const trigger = document.createElement("button");
   document.body.append(trigger);
@@ -353,48 +309,8 @@ it("reveals the live plan when the phone's system Back leaves the Run trace", as
     dispose = stop;
     overlay = createRunDetailsOverlay({ isMobile: () => true });
   });
-  const source = planSource();
-  flush(() => overlay.openPlan("run-1", trigger, source));
-  expect(overlay.view()).toBe("plan");
-  expect((history.state as { nehaRunDetails?: string }).nehaRunDetails).toBe("run-1");
-  flush(() => overlay.viewRunFromPlan(trigger));
+  flush(() => overlay.open("run-1", trigger));
   expect(overlay.view()).toBe("run");
-  expect(overlay.hasParent()).toBe(true);
-
-  const back = new Promise<void>((resolve) => {
-    window.addEventListener("popstate", () => resolve(), { once: true });
-  });
-  history.back();
-  await back;
-  expect(overlay.view()).toBe("plan");
-  expect(overlay.plan()).toBe(source);
-  expect(overlay.run()).toBe("run-1");
-  expect(overlay.hasParent()).toBe(false);
-  expect((history.state as { nehaRunDetails?: string }).nehaRunDetails).toBe("run-1");
-
-  const closed = new Promise<void>((resolve) => {
-    window.addEventListener("popstate", () => resolve(), { once: true });
-  });
-  history.back();
-  await closed;
-  expect(overlay.run()).toBeNull();
-  expect(overlay.plan()).toBeNull();
-  dispose();
-  trigger.remove();
-});
-
-it("opens a Forward history entry as the Run card, never as a stale plan", async () => {
-  history.replaceState({}, "");
-  const trigger = document.createElement("button");
-  document.body.append(trigger);
-  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
-  let dispose!: () => void;
-  createRoot((stop) => {
-    dispose = stop;
-    overlay = createRunDetailsOverlay({ isMobile: () => true });
-  });
-  flush(() => overlay.openPlan("run-1", trigger, planSource()));
-  expect(overlay.view()).toBe("plan");
   const back = new Promise<void>((resolve) => {
     window.addEventListener("popstate", () => resolve(), { once: true });
   });
@@ -409,7 +325,6 @@ it("opens a Forward history entry as the Run card, never as a stale plan", async
   await forward;
   expect(overlay.run()).toBe("run-1");
   expect(overlay.view()).toBe("run");
-  expect(overlay.plan()).toBeNull();
   dispose();
   trigger.remove();
 });
@@ -556,11 +471,10 @@ it("deduplicates the same inspection target and only updates its trigger", () =>
   second.remove();
 });
 
-it("replaces a single desktop inspection layer when opening another Run or Plan", async () => {
+it("replaces a single desktop inspection layer when opening another Run", async () => {
   const first = document.createElement("button");
   const second = document.createElement("button");
-  const third = document.createElement("button");
-  document.body.append(first, second, third);
+  document.body.append(first, second);
   let overlay!: ReturnType<typeof createRunDetailsOverlay>;
   let dispose!: () => void;
   createRoot((stop) => {
@@ -578,14 +492,6 @@ it("replaces a single desktop inspection layer when opening another Run or Plan"
   expect(document.activeElement).toBe(second);
 
   flush(() => overlay.openInspect("run-1", { kind: "usage" }, first));
-  flush(() => overlay.openPlan("run-3", third, planSource()));
-  expect(overlay.run()).toBe("run-3");
-  expect(overlay.view()).toBe("plan");
-  expect(overlay.hasParent()).toBe(false);
-  expect(overlay.trigger()).toBe(third);
-
-  flush(() => overlay.close());
-  flush(() => overlay.openInspect("run-1", { kind: "usage" }, first));
   flush(() => overlay.open("run-2", second));
   expect(overlay.run()).toBe("run-2");
   expect(overlay.view()).toBe("run");
@@ -594,7 +500,6 @@ it("replaces a single desktop inspection layer when opening another Run or Plan"
   dispose();
   first.remove();
   second.remove();
-  third.remove();
 });
 
 it("lets a phone direct inspection consume system Back before closing", async () => {

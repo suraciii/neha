@@ -14,19 +14,18 @@ import {
   isGroup,
   type Message,
   type NotificationScope,
-  type PlanEntry,
-  type PlanProgress,
   type RunActivity,
   type RunView,
   type RunWait,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import type { WorkPlanStore, WorkProgressCount } from "@/shared/lib/chat";
 import { approvalConversation, isAudienceApproval, isWaitingApproval } from "@/shared/lib/chat";
 import { type GroupWaiting, groupWaitingForMe as waitingForGroup } from "@/shared/lib/domain";
 import { actionDetail } from "@/shared/lib/tools";
 import { attentionId } from "./attention";
 import { isRequestAnswered } from "./credentials";
-import { planProgress, type RunStep } from "./runs";
+import type { RunStep } from "./runs";
 import type { ChatState } from "./store";
 
 // The merged projection of the Runs the page heard about in one Chat, when it
@@ -243,7 +242,7 @@ export interface ChatSelectorInputs {
   groupActivities: Accessor<Record<string, RunActivity>>;
   // Whether one Run is a Subagent working behind the Chat.
   isSubagentRun: (run: string) => boolean;
-  plans: Accessor<Record<string, PlanEntry[]>>;
+  workPlans?: WorkPlanStore;
   runChatOf: (run: string) => string | undefined;
   // The Bot the runtime last saw for a Run, when no projection names it yet.
   runBotOf: (run: string) => string | null;
@@ -267,7 +266,7 @@ export function createChatSelectors({
   followed,
   groupActivities,
   isSubagentRun,
-  plans,
+  workPlans,
   runChatOf,
   runBotOf,
   runThreadOf,
@@ -294,13 +293,12 @@ export function createChatSelectors({
     return states;
   });
 
-  // How far the plan of each Chat's working Run has come, for the list's Working
-  // badge. The page keeps plans for every Run it hears about, so a Chat it is not
-  // reading still names the done count; a Run with no plan the page knows leaves
-  // the mark as it was.
-  const chatProgress = createMemo<Record<string, PlanProgress>>(() => {
-    const known = plans();
-    const progress: Record<string, PlanProgress> = {};
+  // How far the work progress of each Chat's working Run has come, for the
+  // list's Working badge. The persistent store is authoritative for surfaces it
+  // has seen; a Chat the page never opened takes the summary its list answer
+  // carries.
+  const chatProgress = createMemo<Record<string, WorkProgressCount>>(() => {
+    const progress: Record<string, WorkProgressCount> = {};
     for (const chat of chatState.chats) {
       const runs = chatState.runs[chat.id];
       if (!runs) continue;
@@ -308,19 +306,13 @@ export function createChatSelectors({
         (run) => runs.active[run] === "running" && !isSubagentRun(run),
       );
       if (working === undefined) continue;
-      // The record's own words are newer than the Space's cold answer; a Chat
-      // the page never opened takes the progress its list answer carries.
-      const plan = known[working];
-      if (plan !== undefined) {
-        // The record named this Run's plan: a cleared one carries no count,
-        // whatever the cold answer said before.
-        if (plan.length === 0) continue;
-        // The roster badge and the Chat's plan bar read one count rule.
-        progress[chat.id] = planProgress(plan);
-      } else if (chat.active_run === working && chat.plan) {
-        // The saved count names the run the Chat follows, so it stays with that
-        // run even when the saved status is older than the live one.
-        progress[chat.id] = { done: chat.plan.done, total: chat.plan.total };
+      const summary = workPlans?.hasSurface(chat.id, null)
+        ? workPlans.summaryOf(chat.id, null)
+        : chat.active_run === working
+          ? (chat.work_plan_summary ?? null)
+          : null;
+      if (summary && summary.total > 0) {
+        progress[chat.id] = { done: summary.done, total: summary.total };
       }
     }
     return progress;
@@ -335,12 +327,20 @@ export function createChatSelectors({
     return states;
   });
 
-  const groupProgress = createMemo<Record<string, PlanProgress>>(() => {
-    const progress: Record<string, PlanProgress> = {};
+  const groupProgress = createMemo<Record<string, WorkProgressCount>>(() => {
+    const progress: Record<string, WorkProgressCount> = {};
     for (const group of chatState.groups) {
-      const summary = group.active_runs.find((run) => run.status === "running" && run.plan);
-      if (summary?.plan)
-        progress[group.id] = { done: summary.plan.done, total: summary.plan.total };
+      for (const run of group.active_runs) {
+        if (run.status !== "running") continue;
+        const summary =
+          run.thread_id && workPlans?.hasSurface(group.id, run.thread_id)
+            ? workPlans.summaryOf(group.id, run.thread_id)
+            : (run.work_plan_summary ?? null);
+        if (summary && summary.total > 0) {
+          progress[group.id] = { done: summary.done, total: summary.total };
+          break;
+        }
+      }
     }
     return progress;
   });

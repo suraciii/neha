@@ -15,12 +15,13 @@ export function taskThreadIds(tasks: readonly TaskView[]): string[] {
 
 // Reads the Thread summaries a Task list references by id, one bounded chunk
 // at a time, so a Board with many Tasks never pulls the container's whole
-// Thread directory. Archived Tasks read their archived Threads.
+// Thread directory. Archived Tasks read their archived Threads; a caller that
+// mixes active and archived Tasks asks for both.
 export async function loadTaskThreadSummaries(
   commands: Pick<Commands, "command">,
   group: string,
   tasks: readonly TaskView[],
-  archived = false,
+  archived: boolean | "include" = false,
 ): Promise<ThreadSummary[]> {
   const ids = taskThreadIds(tasks);
   const summaries: ThreadSummary[] = [];
@@ -28,7 +29,11 @@ export async function loadTaskThreadSummaries(
     const answer = await commands.command("group_threads_list", {
       group,
       threads: ids.slice(start, start + MAX_THREAD_IDS_PER_READ),
-      ...(archived ? { archived: "only" as const } : {}),
+      ...(archived === true
+        ? { archived: "only" as const }
+        : archived === "include"
+          ? { archived: "include" as const }
+          : {}),
     });
     if (Array.isArray(answer)) summaries.push(...(answer as ThreadSummary[]));
   }

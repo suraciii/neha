@@ -6,7 +6,7 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { Account, BoardView, Commands, TaskView } from "@/shared/api";
+import type { Account, BoardView, Commands, TaskView, WorkPlanSummary } from "@/shared/api";
 import {
   noTaskFilter,
   setSpaceExternalOrigin,
@@ -29,6 +29,82 @@ import {
 useBoardLanesHooks();
 
 describe("BoardTaskLanes cards", () => {
+  it("shows a compact progress row from workPlanOf only when the entry is visible", async () => {
+    const rows = [
+      task("progress-1", "in_progress", { active_run: "run-1" }),
+      task("one-step", "in_progress", { active_run: "run-2" }),
+      task("done-1", "completed"),
+    ];
+    const summaries: Record<string, WorkPlanSummary> = {
+      "progress-1": {
+        done: 2,
+        total: 4,
+        doing_count: 1,
+        current_title: "Write report",
+        next_title: "Send report",
+        updated_at: "2026-01-01T10:00:00.000Z",
+      },
+      "one-step": {
+        done: 0,
+        total: 1,
+        doing_count: 1,
+        current_title: "Only step",
+        updated_at: "2026-01-01T10:00:00.000Z",
+      },
+      "done-1": {
+        done: 4,
+        total: 4,
+        doing_count: 0,
+        updated_at: "2026-01-01T10:00:00.000Z",
+      },
+    };
+    const view = render(() => (
+      <Harness
+        tasks={rows}
+        liveOf={(row) => ({ activity: row.active_run === null ? "idle" : "running" })}
+        workPlanOf={(row) => summaries[row.task] ?? null}
+      />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(3),
+    );
+    const progress = view.container.querySelector(
+      '[data-task="progress-1"] [data-work-progress-card]',
+    );
+    expect(progress?.textContent).toContain("2/4");
+    expect(progress?.textContent).toContain("2 steps left");
+    expect(progress?.querySelector("[data-work-progress-track]")).toBeTruthy();
+    expect(
+      view.container.querySelector('[data-task="one-step"] [data-work-progress-card]'),
+    ).toBeNull();
+    expect(
+      view.container.querySelector('[data-task="done-1"] [data-work-progress-card]'),
+    ).toBeNull();
+  });
+
+  it("does not revive a cleared plan from the Task's fallback summary", async () => {
+    const rows = [
+      task("cleared", "in_progress", {
+        active_run: "run-1",
+        work_plan_summary: {
+          done: 2,
+          total: 4,
+          doing_count: 1,
+          updated_at: "2026-01-01T10:00:00.000Z",
+        },
+      }),
+    ];
+    const view = render(() => (
+      <Harness tasks={rows} liveOf={() => ({ activity: "running" })} workPlanOf={() => null} />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(1),
+    );
+    expect(
+      view.container.querySelector('[data-task="cleared"] [data-work-progress-card]'),
+    ).toBeNull();
+  });
+
   it("projects in_progress requests into Needs attention, shows blocked reasons, and keeps four lanes", async () => {
     const rows = [
       task("waiting-1", "waiting", { needs: ["done-1"] }),

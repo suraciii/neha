@@ -1,5 +1,12 @@
 import { Match, Switch } from "solid-js";
-import type { BoardView, FileSummary, Group, TaskStatusHydration, TaskView } from "@/shared/api";
+import type {
+  BoardView,
+  FileSummary,
+  Group,
+  TaskStatusHydration,
+  TaskView,
+  WorkPlanSummary,
+} from "@/shared/api";
 import CardPlaceholder from "@/shared/ui/CardPlaceholder";
 import {
   parseTaskDetailCardInput,
@@ -34,6 +41,7 @@ interface MessageCardProps extends InlineWidgetCardProps {
   onOpenTaskList?: TaskListCardProps["onViewAll"];
   onOpenTaskDetail?: TaskDetailCardProps["onOpen"];
   canOpenWaitInPlace?: TaskListCardProps["canOpenWaitInPlace"];
+  workPlanOf?: (group: string, thread: string, task?: string) => WorkPlanSummary | null;
   onOpenAction?: ActionBarCardProps["onOpen"];
 }
 
@@ -71,6 +79,7 @@ export default function MessageCardRenderer(props: MessageCardProps) {
               : undefined
           }
           onOpen={props.onOpenTaskRef}
+          workPlanOf={props.workPlanOf}
         />
       </Match>
       <Match when={props.card.kind === TASK_LIST_CARD_KIND}>
@@ -79,6 +88,7 @@ export default function MessageCardRenderer(props: MessageCardProps) {
           hydration={props.taskStatus}
           messageAt={props.messageAt}
           canOpenWaitInPlace={props.canOpenWaitInPlace}
+          workPlanOf={props.workPlanOf}
           onOpen={props.onOpenTaskRef}
           onViewAll={props.onOpenTaskList}
         />

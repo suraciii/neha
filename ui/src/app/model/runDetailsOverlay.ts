@@ -1,5 +1,5 @@
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
-import type { DirectInspectTarget, PlanPeekSource } from "@/pages/chat";
+import type { DirectInspectTarget } from "@/pages/chat";
 import { type BoundedHistoryBackHandle, stepHistoryBackBounded } from "@/shared/lib/navigation";
 
 interface HistoryState {
@@ -13,9 +13,7 @@ interface Layer {
   run: string;
   trigger: HTMLElement | null;
   focusAction: string | null;
-  // Only the first layer can be the live plan. Its source never enters history.
-  plan?: PlanPeekSource;
-  // A direct inspection target, mutually exclusive with the live plan.
+  // A direct inspection target.
   inspect?: DirectInspectTarget;
   // The card body's scroll when the reader went one level deeper.
   scrollTop: number;
@@ -36,7 +34,7 @@ function sameInspectTarget(left: DirectInspectTarget, right: DirectInspectTarget
 // Parent and Subagent Runs form one in-memory stack; a phone keeps one history
 // entry for the whole stack and replaces its marker as the reader moves.
 // Closing the card dismisses the whole stack, while Back returns from a child
-// Run to the parent card or from a trace to its plan. Closing gives
+// Run to the parent card. Closing gives
 // the keyboard back after the dialog has released its focus trap. A row that
 // opens one action carries that action along, so the reader can land on it
 // without losing the card's Back target; the marker itself keeps only the Run.
@@ -79,10 +77,9 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
   let layers: Layer[] =
     initial === null ? [] : [{ run: initial, trigger: null, focusAction: null, scrollTop: 0 }];
   const [run, setRun] = createSignal<string | null>(initial);
-  const [plan, setPlan] = createSignal<PlanPeekSource | null>(null);
   const [inspect, setInspect] = createSignal<DirectInspectTarget | null>(null);
   const [trigger, setTrigger] = createSignal<HTMLElement | null>(null);
-  const view = () => (inspect() ? "inspect" : plan() ? "plan" : "run");
+  const view = () => (inspect() ? "inspect" : "run");
   const [focusAction, setFocusAction] = createSignal<string | null>(null);
   const [hasParent, setHasParent] = createSignal(layers.length > 1);
   const [restoreScroll, setRestoreScroll] = createSignal<number | null>(null);
@@ -97,11 +94,7 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
   }
 
   function currentScroll(): number {
-    const selector = inspect()
-      ? ".run-detail-sheet__body"
-      : plan()
-        ? ".plan-peek__body"
-        : ".run-details__body";
+    const selector = inspect() ? ".run-detail-sheet__body" : ".run-details__body";
     return document.querySelector<HTMLElement>(selector)?.scrollTop ?? 0;
   }
 
@@ -131,7 +124,7 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
       // the child is a new node. The parent reader's Back (or, at the root,
       // Close) is the stable target while a card remains.
       const stable = document.querySelector<HTMLElement>(
-        "[data-plan-peek-view], [data-run-details-back], [data-run-details-close]",
+        "[data-run-details-back], [data-run-details-close]",
       );
       stable?.focus();
     });
@@ -145,7 +138,6 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
     setHasParent(false);
     setRestoreScroll(null);
     setRun(null);
-    setPlan(null);
     setInspect(null);
     setTrigger(null);
     setFocusAction(null);
@@ -158,7 +150,6 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
     layers.push(layer);
     inspectStepBack = undefined;
     setRestoreScroll(null);
-    setPlan(layer.plan ?? null);
     setInspect(layer.inspect ?? null);
     setTrigger(layer.trigger);
     setRun(layer.run);
@@ -174,31 +165,12 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
     layers = [layer];
     inspectStepBack = undefined;
     setRestoreScroll(null);
-    setPlan(layer.plan ?? null);
     setInspect(layer.inspect ?? null);
     setTrigger(layer.trigger);
     setRun(layer.run);
     setFocusAction(layer.focusAction);
     setHasParent(false);
     if (recordedRun() !== null) history.replaceState(markerState(layer.run), "");
-  }
-
-  function openPlan(next: string, trigger: HTMLElement, source: PlanPeekSource) {
-    if (disposed || closing || next === "") return;
-    const top = layers.at(-1);
-    if (layers.length === 1 && top?.inspect) {
-      replaceTop({ run: next, trigger, plan: source, focusAction: null, scrollTop: 0 });
-      return;
-    }
-    if (run() !== null) return;
-    show({ run: next, trigger, plan: source, focusAction: null, scrollTop: 0 });
-  }
-
-  function viewRunFromPlan(trigger: HTMLElement) {
-    const top = layers.at(-1);
-    if (!disposed && !closing && top?.plan) {
-      show({ run: top.run, trigger, focusAction: null, scrollTop: 0 });
-    }
   }
 
   function openInspect(next: string, target: DirectInspectTarget, nextTrigger: HTMLElement) {
@@ -236,7 +208,7 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
     if (disposed || closing || next === "") return;
     const focus = nextFocusAction ?? null;
     const top = layers.at(-1);
-    if (top?.run === next && !top.plan && !top.inspect) {
+    if (top?.run === next && !top.inspect) {
       // The same Run stays open: a new action merely moves the reader's place
       // inside it, without stacking a second layer or history step.
       if (nextFocusAction !== undefined) {
@@ -280,7 +252,6 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
     const previous = layers.at(-1);
     if (!previous) return;
     setRestoreScroll(previous.scrollTop);
-    setPlan(previous.plan ?? null);
     setInspect(previous.inspect ?? null);
     setTrigger(previous.trigger);
     setRun(previous.run);
@@ -308,7 +279,7 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
     if (next === run()) return;
     if (next === null) {
       // A phone has one step for the whole card. System Back from the trace
-      // first reveals its live plan. Explicit Close still leaves in one step.
+      // first reveals its live work. Explicit Close still leaves in one step.
       if (
         isMobile() &&
         layers.length === 1 &&
@@ -319,11 +290,6 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
         return;
       }
       const parent = layers.at(-2);
-      if (isMobile() && parent?.plan && parent.trigger?.isConnected) {
-        back();
-        history.pushState(markerState(parent.run), "");
-        return;
-      }
       if (isMobile() && parent?.inspect) {
         back();
         history.pushState(markerState(parent.run), "");
@@ -332,7 +298,7 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
       closeNow();
       return;
     }
-    const at = layers.findIndex((layer) => !layer.plan && !layer.inspect && layer.run === next);
+    const at = layers.findIndex((layer) => !layer.inspect && layer.run === next);
     if (at >= 0) {
       layers.splice(at + 1);
       const restored = layers[at];
@@ -341,7 +307,6 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
       layers = [{ run: next, trigger: null, focusAction: null, scrollTop: 0 }];
     }
     // The marker records only the Run, so Back and Forward open at its start.
-    setPlan(null);
     setInspect(null);
     inspectStepBack = undefined;
     setFocusAction(null);
@@ -379,7 +344,6 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
     setRestoreScroll(null);
     session = newSession();
     setRun(null);
-    setPlan(null);
     setInspect(null);
     setTrigger(null);
     setFocusAction(null);
@@ -411,15 +375,12 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
   return {
     run,
     view,
-    plan,
     inspect,
     trigger,
     focusAction,
     hasParent,
     restoreScroll,
     open,
-    openPlan,
-    viewRunFromPlan,
     openInspect,
     viewRunFromInspect,
     close,

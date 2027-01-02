@@ -754,6 +754,34 @@ describe("the runtime's deferred Group unread lifecycle", () => {
   });
 });
 
+describe("the runtime's work progress lifecycle", () => {
+  it("clears work progress when the session resets", () => {
+    const { value, record } = runtime();
+    record().handleRecordEvent(
+      event(
+        "neha.work_plan.updated",
+        {
+          chat: "h1",
+          entries: [
+            { title: "Read", state: "done" },
+            { title: "Write", state: "doing" },
+          ],
+        },
+        "3",
+      ),
+    );
+    flush();
+    expect(value.workPlans.summaryOf("h1", null)?.total).toBe(2);
+    expect(value.workPlans.updatesOf("h1", null)).toHaveLength(1);
+
+    value.resetSession();
+    flush();
+    expect(value.workPlans.hasSurface("h1", null)).toBe(false);
+    expect(value.workPlans.summaryOf("h1", null)).toBeNull();
+    expect(value.workPlans.updatesOf("h1", null)).toEqual([]);
+  });
+});
+
 describe("the runtime's bounded deferred unread", () => {
   it("does not grow past the cap while the Group read keeps failing", async () => {
     const many: Group[] = Array.from({ length: 300 }, (_, index) => ({

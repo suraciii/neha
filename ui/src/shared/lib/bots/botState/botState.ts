@@ -1,5 +1,6 @@
-import type { ChatStatus, PlanProgress } from "@/shared/api";
+import type { ChatStatus } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import type { WorkProgressCount } from "@/shared/lib/chat";
 
 // The one precedence a Bot's state follows wherever the client names it: a wait
 // for the User (an Approval or a Question) outranks work in progress, and work
@@ -25,7 +26,7 @@ export interface BotStateInput {
   /** What the wait is for, when the caller can name it. */
   detail?: string | null;
   /** How many plan entries are done, when the Bot is running. */
-  progress?: PlanProgress | null;
+  progress?: WorkProgressCount | null;
 }
 
 export interface BotState {

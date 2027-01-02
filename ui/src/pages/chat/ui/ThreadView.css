@@ -267,6 +267,32 @@
     white-space: nowrap;
   }
 
+  .thread-view__task-progress {
+    flex: none;
+    gap: var(--sp-1);
+    min-width: var(--h-composer);
+    min-height: var(--h-composer);
+    margin-inline-start: auto;
+    padding: 0 var(--sp-2);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .thread-view__task-progress:hover:not(:disabled),
+  .thread-view__task-progress:active:not(:disabled) {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .thread-view__task-progress + .thread-view__task-action {
+    margin-inline-start: 0;
+  }
+
   .thread-view__task-action {
     flex: none;
     min-width: var(--h-composer);
@@ -327,7 +353,8 @@
       padding-inline-start: var(--chat-gutter);
     }
 
-    .thread-view__task-action {
+    .thread-view__task-action,
+    .thread-view__task-progress {
       min-width: var(--h-ctl-lg);
       min-height: var(--h-ctl-lg);
     }
@@ -844,6 +871,15 @@
 }
 
 @layer pages {
+  .thread-view > .dock {
+    container: dock / inline-size;
+  }
+
+  .thread-view > .dock > .work-progress__dock {
+    width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
+    margin-inline: auto;
+  }
+
   /* A5 phone Thread: same three floating capsules as a single Chat, the full
      source (title, Group, author, time) at the stream's content start, and a
      transparent bottom dock that measures whatever replaces the composer. */
@@ -1178,6 +1214,10 @@
 
     .thread-view > .dock > * {
       pointer-events: auto;
+    }
+
+    .thread-view > .dock > .work-progress__dock {
+      width: min(100%, var(--chat-read));
     }
 
     .thread-view > .dock > .thread-view__composer {

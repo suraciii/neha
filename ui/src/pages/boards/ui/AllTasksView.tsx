@@ -2,6 +2,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createTrackedEffect,
   Loading,
   onCleanup,
   Show,
@@ -65,6 +66,12 @@ export default function AllTasksView(props: AllTasksViewProps) {
   const [archivedTitles, setArchivedTitles] = createSignal<Record<string, string>>({});
   const [replyCounts, setReplyCounts] = createSignal<Record<string, number>>({});
   const [threadSummaries, setThreadSummaries] = createSignal<Record<string, ThreadSummary>>({});
+  createTrackedEffect(() => {
+    const store = props.workPlans;
+    if (!store) return;
+    store.seedTasks([...tasks(), ...archivedTasks()]);
+    store.seedThreads(Object.values(threadSummaries()));
+  });
   const [loadedThreadContainers, setLoadedThreadContainers] = createSignal<ReadonlySet<string>>(
     new Set(),
   );
@@ -582,6 +589,13 @@ export default function AllTasksView(props: AllTasksViewProps) {
               );
             }}
             liveOf={taskLiveOf}
+            workPlanOf={(task) => {
+              const store = props.workPlans;
+              if (store?.hasSurface(task.group, task.thread)) {
+                return store.summaryOf(task.group, task.thread);
+              }
+              return task.work_plan_summary ?? null;
+            }}
             sourceOf={sourceOf}
             emptyTitle={t("all.empty")}
             emptyDescription={t("all.empty.text")}

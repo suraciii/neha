@@ -38,7 +38,7 @@ import {
   createConnectionUncertainty,
   persistDraft,
 } from "@/shared/lib/browser";
-import { approvalConversation } from "@/shared/lib/chat";
+import { approvalConversation, createWorkPlanStore, type WorkPlanStore } from "@/shared/lib/chat";
 import { attentionId, compareBotIds, isSoloOwnerContainer, orderBots } from "@/shared/lib/domain";
 import { providerWriteError } from "@/shared/lib/errors";
 import {
@@ -220,6 +220,9 @@ export interface ChatRuntimeDeps {
   setTaskEvents: Setter<number>;
   setBoardEvents: Setter<number>;
   setBoardContentEvents: Setter<number>;
+  // The persistent work-progress store. The shell owns one instance so other
+  // surfaces (Board cards, Task cards) read the same snapshots.
+  workPlans?: WorkPlanStore;
   // The Settings dialog reads the saved rules again after another client's
   // rule change; a runtime built without Settings keeps the count local.
   setRuleEvents?: Setter<number>;
@@ -319,6 +322,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   const refreshApprovalPreferences = deps.refreshApprovalPreferences ?? (() => {});
   const refreshFeatureFlags = deps.refreshFeatureFlags ?? (() => {});
 
+  const workPlans: WorkPlanStore = deps.workPlans ?? createWorkPlanStore();
   const epochs = createRuntimeEpochs();
   // The bounded snapshots of Conversations the reader visited. The runtime
   // owns the one instance; it never lives at module scope.
@@ -1056,15 +1060,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     noteThreadStopped,
     retireThreadStopped,
     retireThreadStoppedForBot,
-    plans,
     setActivity,
     setGroupActivities,
     setStoppedActivity,
     updateGroupActivity: applyGroupActivity,
-    planOf,
-    beginPlanRead,
-    applyPlanRead,
-    forgetPlan,
     cachedActionIntent,
     adoptUsage,
     clearGroupActivities,
@@ -1091,10 +1090,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     registry,
     isSubagentRun,
     forgetSubagentRun,
-    planOf,
-    beginPlanRead,
-    applyPlanRead,
-    forgetPlan,
     cachedActionIntent,
     noteDesktopRefusal,
     recordProcessLabel: runActivity.recordProcessLabel,
@@ -1111,7 +1106,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     retireThreadStopped,
     activity,
     stoppedActivity,
-    plans,
     groupActivities,
     setGroupActivities,
     updateGroupActivity: applyGroupActivity,
@@ -1340,6 +1334,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   const conversation = createConversationRuntime({
     commands,
+    workPlans,
     accountId: () => account()?.id ?? "",
     epochs,
     chat: chatState,
@@ -1680,6 +1675,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       seedBackground(chat.id, chat.background);
       seedPreview(chat.id, chat.last_message_preview);
     }
+    workPlans.seedChats(chats);
   }
 
   function seedGroups(groups: Group[]) {
@@ -1687,6 +1683,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       seedBackground(group.id, group.background);
       seedPreview(group.id, group.last_message_preview);
     }
+    workPlans.seedGroups(groups);
   }
 
   // Whether a Conversation's background line still names this Run. The line is
@@ -1802,7 +1799,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     for (const run of runs) {
       registry.forgetRun(run);
       runRuntime.unsettle(run);
-      forgetPlan(run);
     }
   }
 
@@ -1857,6 +1853,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // keeps the header readable.
   async function restoreActiveBot(chat: Chat) {
     const generation = epochs.run();
+    const workPlanRead = workPlans.beginRead(chat.id, null);
     try {
       const shown = await commands.command("bot_show", { bot: chat.bot });
       if (
@@ -1865,6 +1862,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         chatState.activeChat?.bot_usable === false
       ) {
         return;
+      }
+      if (shown.chat?.id === chat.id) {
+        workPlans.applyRead(workPlanRead, {
+          summary: shown.chat.work_plan_summary ?? null,
+        });
       }
       updateChat({
         activeBot: shown.bot,
@@ -2305,7 +2307,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     followed: () => runRuntime.followed(),
     groupActivities,
     isSubagentRun,
-    plans,
+    workPlans,
     runChatOf: (run) => registry.chatOf(run),
     runBotOf: (run) => registry.botOf(run) ?? null,
     runThreadOf: (run) => registry.threadOf(run),
@@ -2336,6 +2338,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (chat.bot_usable === false) return;
     const knownBeforeRead = new Set(Object.keys(chatState.runs[chat.id]?.active ?? {}));
     if (knownBeforeRead.size === 0) return;
+    const workPlanRead = workPlans.beginRead(chat.id, null);
     try {
       const shown = await commands.command("bot_show", { bot: chat.bot });
       if (epochs.session() !== session || epochs.run() !== generation) return;
@@ -2344,6 +2347,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const fresh = shown.chat;
       const current = chatState.activeChat;
       if (!fresh || fresh.id !== chat.id || !current) return;
+      workPlans.applyRead(workPlanRead, {
+        summary: fresh.work_plan_summary ?? null,
+      });
       const nextChat = { ...current, ...fresh } as Chat;
       const listed = chatState.chats.find((known) => known.id === fresh.id);
       updateChat({
@@ -2382,7 +2388,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         if (runRuntime.isSettled(run)) return;
         const currentFollowed = runRuntime.followed();
         if (currentFollowed !== null && currentFollowed.run !== run) return;
-        runRuntime.applyRunView(view, read.planRead, read.previewRevision);
+        runRuntime.applyRunView(view, read.previewRevision);
         if (
           !view.quiet &&
           !view.subagent &&
@@ -2554,6 +2560,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     vault.reset();
     takeover.reset();
     runRuntime.resetSession();
+    workPlans.reset();
     workStop.reset();
     reset();
     vendorsRead = false;
@@ -2603,6 +2610,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     paneHandoff.dispose();
     conversationCache.reset();
     threadCache.reset();
+    workPlans.reset();
   }
 
   const recordHost: RecordHost = {
@@ -2661,6 +2669,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     botPage,
     automation,
     activity: runActivity,
+    workPlans,
     desktop,
     noteDesktopRefusal,
     forgetGroup: (group) => forgetGroup(group),
@@ -2742,6 +2751,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   return {
     activity,
+    workPlans,
     addRule: botPage.addRule,
     allowAllApprovals,
     // The page falls back to its older role-based Question reads when the Space

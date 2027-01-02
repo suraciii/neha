@@ -24,7 +24,6 @@ function emptyActivity(overrides: Partial<RunActivity> = {}): RunActivity {
     bot: "bot-1",
     step: 0,
     actions: [],
-    plan: [],
     files: [],
     error: null,
     usage: null,
@@ -345,7 +344,6 @@ describe("live action evidence and Run state", () => {
     });
 
     run.noteStep("r1", 2);
-    run.notePlan("r1", [{ title: "整理结果", state: "doing" }]);
     run.noteFile("r1", "f1");
     run.adoptUsage("r1", usage);
     flush();
@@ -433,7 +431,6 @@ describe("live action evidence and Run state", () => {
         }),
       ],
       files: ["f1"],
-      plan: [{ title: "整理结果", state: "doing" }],
     });
     const failed = failActivity(value, "r1", "boom");
     expect(failed).toMatchObject({
@@ -471,10 +468,10 @@ describe("live action evidence and Run state", () => {
     });
     expect(outcome.errorCode).toBe("truncated");
 
-    const failed = failActivity(emptyActivity(), "r1", outcome.error, [], null, outcome.errorCode);
+    const failed = failActivity(emptyActivity(), "r1", outcome.error, null, outcome.errorCode);
     expect(failed.errorCode).toBe("truncated");
     expect(failed.error).toContain("cut the reply at its output limit");
-    expect(failActivity(emptyActivity(), "r1", "boom", [], null, null).errorCode).toBeNull();
+    expect(failActivity(emptyActivity(), "r1", "boom", null, null).errorCode).toBeNull();
     expect(stopActivity({ ...failed, errorCode: "truncated" }, "r1").errorCode).toBeNull();
   });
 

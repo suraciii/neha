@@ -86,6 +86,7 @@ describe("the static style audit", () => {
     const groupThreadStalled = new Set<number>();
     const quotaBanner = new Set<number>();
     const threadOrigin = new Set<number>();
+    const workProgress = new Set<number>();
     const unparsed: string[] = [];
     for (const { path, root } of all) {
       root.walkAtRules("container", (atRule) => {
@@ -101,7 +102,9 @@ describe("the static style audit", () => {
                 ? quotaBanner
                 : path.endsWith("pages/chat/ui/ThreadView.css")
                   ? threadOrigin
-                  : found;
+                  : path.endsWith("shared/ui/WorkProgress/WorkProgress.css")
+                    ? workProgress
+                    : found;
         for (const value of scan.values) thresholds.add(value);
         for (const feature of scan.unparsed) {
           unparsed.push(`${path}: @container ${atRule.params} (${feature})`);
@@ -117,6 +120,9 @@ describe("the static style audit", () => {
     expect([...quotaBanner]).toEqual([350]);
     // The Thread origin bar drops its thumbnail from 48 to 44 at 359px.
     expect([...threadOrigin]).toEqual([359]);
+    // The work-progress dock narrows its brief at three dock widths and the
+    // inline Task card hides its current step inside the shared 440px card.
+    expect([...workProgress].sort((left, right) => left - right)).toEqual([332, 384, 440, 500]);
     expect([...found].sort((left, right) => left - right)).toEqual([400, 440, 880]);
   });
 

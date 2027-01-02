@@ -12,6 +12,7 @@ import type {
   UnreadThreadSummary,
   User,
 } from "@/shared/api";
+import type { WorkPlanStore } from "@/shared/lib/chat";
 import type { BoardFocusRequest, TaskOpenOptions } from "@/shared/lib/domain";
 import type { TaskFormResult } from "@/widgets/task-form-sheet";
 import type { BoardDetailCache } from "../model/boardDetailCache";
@@ -40,6 +41,8 @@ interface BoardsPageProps {
   onClearBoardReveal?: () => void;
   account: () => Account;
   commands: Commands;
+  // The persistent work-progress store shared by Board cards and Task cards.
+  workPlans?: WorkPlanStore;
   // The Boards store's Board detail snapshots and Task seed for cold opens.
   detailCache?: BoardDetailCache;
   storeTasks?: () => TaskView[];
@@ -101,6 +104,7 @@ export default function BoardsPage(props: BoardsPageProps) {
             attention={props.attention()}
             unreadThreads={props.unreadThreads?.()[board()]}
             commands={props.commands}
+            workPlans={props.workPlans}
             detailCache={props.detailCache}
             storeTasks={props.storeTasks}
             storeTasksLoaded={props.storeTasksLoaded}
@@ -131,6 +135,7 @@ export default function BoardsPage(props: BoardsPageProps) {
           users={props.users()}
           bots={props.bots()}
           commands={props.commands}
+          workPlans={props.workPlans}
           attention={props.attention}
           events={props.events}
           openings={props.openings}

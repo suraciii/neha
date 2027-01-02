@@ -192,23 +192,6 @@
     transform: rotate(180deg);
   }
 
-  /* A live jobline with a plan opens the plan quick look from its summary.
-     The inline details, when the Run has more than the plan, keep one plain
-     text control beside it instead of a second chevron. */
-  .activity__head--plan {
-    flex: 1 1 auto;
-    align-self: center;
-    min-width: 0;
-  }
-
-  .activity__plan-details {
-    flex: none;
-    align-self: center;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    white-space: nowrap;
-  }
-
   /* A quiet sweep through the words keeps even a still Bot picture looking
      active. Both ends of the sweep use readable text colors. */
   @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
@@ -301,96 +284,6 @@
   .activity__label-count {
     flex: none;
     font-variant-numeric: tabular-nums;
-  }
-
-  /* The plan's entries, shown before the action rows: each line and how far it
-     stands. The state's word carries the meaning so no one reads the shape or
-     the color alone. */
-
-  .activity__plan {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-    margin: 0;
-    padding: 0 var(--sp-2);
-    list-style: none;
-  }
-
-  .activity__plan-entry {
-    display: flex;
-    align-items: baseline;
-    gap: var(--sp-2);
-    min-width: 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-  }
-
-  .activity__plan-mark {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: none;
-    align-self: center;
-    width: 16px;
-    height: 16px;
-    color: var(--ink-4);
-  }
-
-  .activity__plan-entry--done .activity__plan-mark {
-    color: var(--success);
-  }
-
-  .activity__plan-entry--doing .activity__plan-mark {
-    color: var(--accent-2);
-  }
-
-  .activity__plan-dot {
-    display: block;
-    width: 7px;
-    height: 7px;
-    border-radius: var(--r-pill);
-    background: currentColor;
-  }
-
-  /* A pending line's marker is hollow, so its shape tells it from a working
-     one even where color does not. */
-  .activity__plan-entry--pending .activity__plan-dot {
-    width: 9px;
-    height: 9px;
-    border: 1.5px solid var(--line-strong);
-    background: transparent;
-  }
-
-  .activity__plan-title {
-    min-width: 0;
-    flex: 1;
-    overflow-wrap: anywhere;
-  }
-
-  .activity__plan-entry--done .activity__plan-title {
-    color: var(--ink-2);
-  }
-
-  .activity__plan-entry--doing .activity__plan-title {
-    color: var(--ink);
-    font-weight: 500;
-  }
-
-  /* A completed Run no longer works its plan: a leftover doing entry reads as
-     a quiet note rather than fresh progress. */
-  .activity__plan-entry--stale {
-    color: var(--ink-4);
-  }
-
-  .activity__plan-entry--stale .activity__plan-title {
-    color: var(--ink-4);
-    font-weight: 400;
-  }
-
-  .activity__plan-state {
-    flex: none;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
   }
 
   /* The action stream: the last few rows stay visible, the rest wait behind

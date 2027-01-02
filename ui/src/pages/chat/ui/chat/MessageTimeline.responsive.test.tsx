@@ -840,7 +840,6 @@ describe("Message timeline queue-exhausted failure", () => {
       bot: "b1",
       step: 0,
       actions: [],
-      plan: [],
       files: [],
       error: QUEUE_BUSY,
       failed: true,

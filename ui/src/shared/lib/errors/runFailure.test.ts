@@ -26,7 +26,6 @@ function run(error: string | null, actions: RunActivity["actions"] = []): RunAct
     bot: "b1",
     step: 1,
     actions,
-    plan: [],
     files: [],
     error,
     usage: null,

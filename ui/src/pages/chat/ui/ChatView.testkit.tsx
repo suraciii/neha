@@ -24,6 +24,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { clearQuotaDismissals, clearStoredDrafts } from "@/shared/lib/browser";
+import type { WorkPlanStore } from "@/shared/lib/chat";
 import { EntityRefProvider, type EntityRefResolver } from "@/shared/ui/Markdown";
 import type { VoiceSessionCallbacks } from "@/shared/voice";
 import { botUsageOf, fileOf } from "@/test/builders";
@@ -265,6 +266,7 @@ export const modelChoices: Model[] = [chatModel("m1", "GPT-5", true), chatModel(
 
 export interface Overrides {
   conversationId?: string | Accessor<string>;
+  workPlans?: WorkPlanStore;
   conversationLoadState?: ConversationLoadState | Accessor<ConversationLoadState>;
   conversationLoaded?: boolean | Accessor<boolean>;
   conversationRevalidating?: boolean | Accessor<boolean>;
@@ -398,6 +400,7 @@ export function view(overrides: Overrides = {}) {
       : modelProviders;
   const base = {
     conversationId: "h1",
+    workPlans: overrides.workPlans,
     conversationLoaded: true,
     mobile: overrides.mobile,
     account: overrides.account ?? account,

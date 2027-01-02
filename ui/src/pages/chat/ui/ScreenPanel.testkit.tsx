@@ -162,7 +162,6 @@ export function screenActivity(
         screen: intent,
       },
     ],
-    plan: [],
     files: [],
     error: null,
     usage: null,

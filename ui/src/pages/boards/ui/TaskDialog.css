@@ -83,6 +83,11 @@
     background: var(--task-surface);
   }
 
+  .task-dialog__progress {
+    border-bottom: 1px solid var(--line);
+    background: var(--task-surface);
+  }
+
   .task-dialog__title {
     margin: 0;
     color: var(--ink);

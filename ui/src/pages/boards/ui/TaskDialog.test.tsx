@@ -20,10 +20,12 @@ import type {
   ThreadSummary,
   User,
   VaultRequest,
+  WorkPlan,
 } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { api } from "@/shared/http";
 import { setLocale, t } from "@/shared/i18n";
+import { createWorkPlanStore } from "@/shared/lib/chat";
 import { setSpaceExternalOrigin, type TaskTarget } from "@/shared/lib/domain";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { stubMatchMedia } from "@/test/browserEnv";
@@ -271,6 +273,8 @@ interface Fixture {
   threadStatus?: ThreadSummary["status"];
   threadLastActivity?: string;
   threadNextWakeAt?: string;
+  threadWorkPlan?: Record<string, WorkPlan>;
+  workPlans?: TaskDialogProps["workPlans"];
   connectionUncertain?: boolean;
   messages?: Message[] | ((args: Record<string, unknown>) => Message[]);
   approvals?:
@@ -361,6 +365,7 @@ function renderDialog(options: Fixture = {}) {
             },
             status: options.threadStatus ?? "idle",
             background: [],
+            ...(options.threadWorkPlan?.[id] ? { work_plan: options.threadWorkPlan[id] } : {}),
             ...(options.threadNextWakeAt === undefined
               ? {}
               : { next_wake_at: options.threadNextWakeAt }),
@@ -448,6 +453,7 @@ function renderDialog(options: Fixture = {}) {
     },
     nextRequest: options.nextRequest ?? null,
     outsideFilter: options.outsideFilter,
+    workPlans: options.workPlans,
     connectionUncertain: options.connectionUncertain,
     focusMessage: options.focusMessage,
   };
@@ -3338,6 +3344,245 @@ describe("TaskDialog copy link", () => {
       fixture.view.unmount();
       Reflect.deleteProperty(navigator, "clipboard");
       setSpaceExternalOrigin(null);
+    }
+  });
+});
+
+describe("TaskDialog work progress", () => {
+  const plan: WorkPlan = {
+    updated_at: "2026-01-01T10:00:00.000Z",
+    entries: [
+      { title: "Read request", state: "done" },
+      { title: "Research", state: "done" },
+      { title: "Write report", state: "doing", note: "Drafting the summary" },
+      { title: "Send report", state: "pending" },
+    ],
+  };
+
+  it("shows the full plan from the named Thread read and folds a terminal plan", async () => {
+    const active = renderDialog({
+      tasks: [
+        taskOf({
+          state: "in_progress",
+          active_run: "r1",
+          work_plan_summary: {
+            done: 2,
+            total: 4,
+            doing_count: 1,
+            current_title: "Write report",
+            next_title: "Send report",
+            updated_at: plan.updated_at,
+          },
+        }),
+      ],
+      threadWorkPlan: { m1: plan },
+    });
+    try {
+      await waitFor(() =>
+        expect(
+          document.querySelectorAll("[data-work-progress-list] [data-work-progress-step]"),
+        ).toHaveLength(4),
+      );
+      const progress = document.querySelector<HTMLElement>("[data-work-progress-list]");
+      expect(progress?.textContent).toContain("Work progress");
+      expect(progress?.textContent).toContain("2");
+      expect(progress?.textContent).toContain("2 steps left");
+      expect(progress?.textContent).toContain("Write report");
+      expect(progress?.querySelector("[data-work-progress-archive]")).toBeNull();
+    } finally {
+      active.view.unmount();
+    }
+
+    const completedPlan: WorkPlan = {
+      ...plan,
+      entries: plan.entries.map((entry) => ({ ...entry, state: "done" as const })),
+    };
+    const archived = renderDialog({
+      tasks: [
+        taskOf({
+          state: "completed",
+          archived_at: "2026-01-02T00:00:00.000Z",
+          work_plan_summary: {
+            done: 4,
+            total: 4,
+            doing_count: 0,
+            updated_at: plan.updated_at,
+          },
+        }),
+      ],
+      threadWorkPlan: { m1: completedPlan },
+    });
+    try {
+      await waitFor(() =>
+        expect(
+          document.querySelector("[data-work-progress-list] [data-work-progress-archive]"),
+        ).toBeTruthy(),
+      );
+      await waitFor(() =>
+        expect(document.querySelector("[data-work-progress-list]")?.textContent).toContain(
+          "Completed",
+        ),
+      );
+      const archive = document.querySelector<HTMLButtonElement>(
+        "[data-work-progress-list] [data-work-progress-archive]",
+      );
+      expect(archive?.getAttribute("aria-expanded")).toBe("false");
+      expect(archive?.textContent).toContain("4/4");
+      expect(archive?.textContent).toContain("Completed");
+      expect(
+        document.querySelectorAll("[data-work-progress-list] [data-work-progress-step]"),
+      ).toHaveLength(0);
+      flush(() => fireEvent.click(archive!));
+      await waitFor(() =>
+        expect(
+          document.querySelectorAll("[data-work-progress-list] [data-work-progress-step]"),
+        ).toHaveLength(4),
+      );
+    } finally {
+      archived.view.unmount();
+    }
+  });
+
+  it("prefers the shared store and omits the list when no progress exists", async () => {
+    const store = createWorkPlanStore();
+    store.seedPlan("board1", "m1", {
+      ...plan,
+      updated_at: "2026-01-01T10:05:00.000Z",
+      entries: [
+        { title: "Read request", state: "done" },
+        { title: "Research", state: "done" },
+        { title: "Write report", state: "doing" },
+        { title: "Send report", state: "pending" },
+      ],
+    });
+    flush();
+    const fixture = renderDialog({
+      tasks: [
+        taskOf({
+          state: "in_progress",
+          work_plan_summary: {
+            done: 1,
+            total: 4,
+            doing_count: 1,
+            updated_at: plan.updated_at,
+          },
+        }),
+      ],
+      workPlans: store,
+    });
+    try {
+      await waitFor(() =>
+        expect(
+          document.querySelectorAll("[data-work-progress-list] [data-work-progress-step]"),
+        ).toHaveLength(4),
+      );
+      const progress = document.querySelector<HTMLElement>("[data-work-progress-list]");
+      expect(progress?.querySelector("[data-work-progress-done]")?.textContent).toContain("2");
+      expect(progress?.textContent).toContain("Write report");
+    } finally {
+      fixture.view.unmount();
+    }
+
+    const none = renderDialog({ tasks: [taskOf()] });
+    try {
+      await waitFor(() => expect(document.querySelector(".task-dialog__title")).toBeTruthy());
+      expect(document.querySelector("[data-work-progress-list]")).toBeNull();
+    } finally {
+      none.view.unmount();
+    }
+  });
+
+  it("shows a retryable error when the plan read fails and retries on demand", async () => {
+    const reject: Record<string, unknown> = { group_threads_list: new Error("failed") };
+    const fixture = renderDialog({
+      tasks: [
+        taskOf({
+          state: "in_progress",
+          work_plan_summary: {
+            done: 2,
+            total: 4,
+            doing_count: 1,
+            current_title: "Write report",
+            updated_at: plan.updated_at,
+          },
+        }),
+      ],
+      threadWorkPlan: { m1: plan },
+      reject,
+    });
+    try {
+      await waitFor(() =>
+        expect(document.querySelector("[data-work-progress-error]")).toBeTruthy(),
+      );
+      expect(document.querySelector("[data-work-progress-loading]")).toBeNull();
+      delete reject.group_threads_list;
+      const before = called(fixture.command, "group_threads_list").length;
+      flush(() =>
+        fireEvent.click(document.querySelector<HTMLButtonElement>("[data-work-progress-retry]")!),
+      );
+      await waitFor(() =>
+        expect(
+          document.querySelectorAll("[data-work-progress-list] [data-work-progress-step]"),
+        ).toHaveLength(4),
+      );
+      expect(called(fixture.command, "group_threads_list").length).toBeGreaterThan(before);
+    } finally {
+      fixture.view.unmount();
+    }
+  });
+
+  it("does not refetch a full plan already in the store or a zero-step summary", async () => {
+    const store = createWorkPlanStore();
+    store.seedPlan("board1", "m1", plan);
+    flush();
+    const settled = renderDialog({
+      tasks: [
+        taskOf({
+          state: "in_progress",
+          work_plan_summary: {
+            done: 2,
+            total: 4,
+            doing_count: 1,
+            updated_at: plan.updated_at,
+          },
+        }),
+      ],
+      workPlans: store,
+    });
+    try {
+      await waitFor(() =>
+        expect(
+          document.querySelectorAll("[data-work-progress-list] [data-work-progress-step]"),
+        ).toHaveLength(4),
+      );
+      expect(
+        called(settled.command, "group_threads_list").filter((args) => args.archived === "include"),
+      ).toHaveLength(0);
+    } finally {
+      settled.view.unmount();
+    }
+
+    const zero = renderDialog({
+      tasks: [
+        taskOf({
+          state: "in_progress",
+          work_plan_summary: {
+            done: 0,
+            total: 0,
+            doing_count: 0,
+            updated_at: plan.updated_at,
+          },
+        }),
+      ],
+    });
+    try {
+      await waitFor(() => expect(within(document.body).getByRole("dialog")).toBeTruthy());
+      expect(document.querySelector("[data-work-progress-list]")).toBeNull();
+      expect(
+        called(zero.command, "group_threads_list").filter((args) => args.archived === "include"),
+      ).toHaveLength(0);
+    } finally {
+      zero.view.unmount();
     }
   });
 });

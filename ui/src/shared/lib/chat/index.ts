@@ -5,3 +5,5 @@ export * from "./nextPromptPref";
 export * from "./question";
 export * from "./taskThreads";
 export * from "./viewCard";
+export * from "./workPlan";
+export * from "./workPlanStore";

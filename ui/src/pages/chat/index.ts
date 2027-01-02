@@ -97,14 +97,10 @@ export { default as ThreadTaskNotice } from "./ui/ThreadTaskNotice";
 export type { ThreadTaskPresentation } from "./ui/threadTaskPresentation";
 export const BotPanel = lazy(() => import("./ui/BotPanel"));
 export { COMPUTER_PANEL_MEDIA } from "./model/panels";
-// The plan quick look shares the one Run details overlay; the shell imports
-// the source contract through this public entry.
-export type { PlanPeekSource } from "./model/planPeek";
 export { default as ChatPage } from "./ui/ChatPage";
 export const DeleteBotDialog = lazy(() => import("./ui/DeleteBotDialog"));
 export type { GroupAction } from "./ui/GroupActionDialog";
 export const GroupActionDialog = lazy(() => import("./ui/GroupActionDialog"));
-export const PlanPeekView = lazy(() => import("./ui/PlanPeekView"));
 export const RunDetailsView = lazy(() => import("./ui/RunDetailsView"));
 export const DirectRunDetailSheet = lazy(() => import("./ui/DirectRunDetailSheet"));
 export const BotTemplateDrawer = lazy(() => import("./ui/BotTemplateDrawer"));

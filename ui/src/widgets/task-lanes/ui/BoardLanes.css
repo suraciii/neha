@@ -2095,4 +2095,8 @@
     border: 1px solid var(--line);
     border-radius: var(--r-sm);
   }
+
+  .board-lanes__progress {
+    min-width: 0;
+  }
 }
