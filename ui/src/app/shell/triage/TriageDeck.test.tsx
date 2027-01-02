@@ -1833,6 +1833,67 @@ describe("the triage deck", () => {
     await waitFor(() => expect(screen.getByText(t("triage.status.elsewhere"))).toBeTruthy());
   });
 
+  it("keeps a suspended hidden-then-removed card silent without reporting handled", async () => {
+    const [suspended, setSuspended] = createSignal(false);
+    const [entries, setEntries] = createSignal([
+      questionEntry("q1", "h2"),
+      questionEntry("q2", "h2"),
+    ]);
+    const [muteState, setMuteState] = createSignal<"unmuted" | "unknown">("unmuted");
+    const [waiting, setWaiting] = createSignal(2);
+    const reports: Array<{ remaining: number; currentHandled: boolean }> = [];
+    render(() => (
+      <BoardRequestsSheet
+        entries={entries()}
+        attentionItems={rawAttentionItems(entries(), { h2: "chat" })}
+        outcomes={[]}
+        boards={[]}
+        groups={[]}
+        chats={[{ id: "h2", bot: "b1" } as never]}
+        account={account}
+        commands={makeCommands().commands}
+        notificationMuteState={() => muteState()}
+        notificationMuteCurrent={() => true}
+        waitingRequests={waiting()}
+        suspended={suspended()}
+        onTriageState={(state) => reports.push(state)}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    flush(() => setSuspended(true));
+    flush(() => setMuteState("unknown"));
+    flush(() => setWaiting(0));
+    await waitFor(() =>
+      expect(
+        document.querySelector("[data-triage-finish]")?.getAttribute("data-triage-finish-state"),
+      ).toBe("preview"),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flush();
+    await waitFor(() =>
+      expect(reports[reports.length - 1]).toEqual({ remaining: 2, currentHandled: false }),
+    );
+    // The hidden suspended card leaves the projection while the table is
+    // unconfirmed: it was never visible, so it is not reported as handled.
+    flush(() => {
+      setEntries([questionEntry("q2", "h2")]);
+      setWaiting(1);
+    });
+    await waitFor(() =>
+      expect(reports[reports.length - 1]).toEqual({ remaining: 1, currentHandled: false }),
+    );
+    expect(document.body.textContent).not.toContain(t("triage.status.elsewhere"));
+    expect(document.body.textContent).not.toContain("Handled on another device");
+    flush(() => setMuteState("unmuted"));
+    flush(() => setSuspended(false));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q2"]')).toBeTruthy());
+    expect(deckDialog().textContent).toContain("1 / 1");
+  });
+
   it("does not show a removed current card as handled elsewhere while suspended", async () => {
     const [suspended, setSuspended] = createSignal(false);
     const [entries, setEntries] = createSignal([

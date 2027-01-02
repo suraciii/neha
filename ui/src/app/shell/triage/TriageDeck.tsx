@@ -371,6 +371,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   let flashTimer: number | undefined;
   let motionTimer: number | undefined;
   let suspendedKey: string | null = null;
+  let suspendedHidden = false;
   let lastHiddenKeys = new Set<string>();
   let computersRequested = false;
   let disposed = false;
@@ -809,11 +810,16 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
           }, NOTICE_MS);
         }
       }
+      if (untrack(() => props.suspended) === true && suspendedKey !== null) {
+        if (hidden.has(suspendedKey)) suspendedHidden = true;
+        else if (visible.has(suspendedKey)) suspendedHidden = false;
+      }
       const suspendedRemoved =
         untrack(() => props.suspended) === true &&
         suspendedKey !== null &&
         suspendedKey !== previousCurrent &&
         !keys.includes(suspendedKey) &&
+        !suspendedHidden &&
         !previousHidden.has(suspendedKey);
       if (suspendedRemoved && suspendedKey !== null) {
         const removedKey = suspendedKey;
@@ -855,6 +861,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       if (suspended) {
         if (suspendedKey === null) {
           suspendedKey = untrack(currentKey);
+          suspendedHidden = false;
           setSuspendedHandled(false);
         }
         setDirectoryOpen(false);
@@ -862,6 +869,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         setPreviewPage(null);
       } else {
         suspendedKey = null;
+        suspendedHidden = false;
         setSuspendedHandled(false);
       }
     },
