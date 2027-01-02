@@ -3,6 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Card, FileSummary } from "@/shared/api";
 import { resetTooltipModality } from "@/shared/ui/Tooltip";
+import { declValue, findRules, readAllSheets } from "@/test/cssAudit";
 import ViewCard from "./ViewCard";
 import { VIEW_CARD_KIND, viewCardReference } from "./viewCardReference";
 
@@ -40,6 +41,10 @@ function filesOf(...files: FileSummary[]): Record<string, FileSummary> {
 
 function iconHref(scope: ParentNode, name: string): string | null {
   return scope.querySelector(`use[href$="#i-${name}"]`)?.getAttribute("href") ?? null;
+}
+
+function metric(label: string, value: string, note?: string) {
+  return { kind: "metric" as const, label, value, ...(note === undefined ? {} : { note }) };
 }
 
 afterEach(() => {
@@ -342,6 +347,320 @@ describe("ViewCard details and actions", () => {
 
     const copy = screen.getByRole("button", { name: "Copy summary" });
     expect(iconHref(copy, "copy")).toBe("/sprite.svg#i-copy");
+  });
+});
+
+describe("ViewCard automatic layout", () => {
+  it("groups maximal top-level runs of two to four metrics and never regroups explicit containers", () => {
+    const view = render(() => (
+      <ViewCard
+        card={cardOf({
+          title: "Groups",
+          body: [
+            metric("A", "1"),
+            metric("B", "2"),
+            { kind: "text", text: "Break" },
+            metric("C", "3"),
+            metric("D", "4"),
+            metric("E", "5"),
+            { kind: "detail", label: "Detail break", value: "x" },
+            metric("F", "6"),
+            metric("G", "7"),
+            metric("H", "8"),
+            metric("I", "9"),
+            { kind: "divider" },
+            metric("Five 1", "1"),
+            metric("Five 2", "2"),
+            metric("Five 3", "3"),
+            metric("Five 4", "4"),
+            metric("Five 5", "5"),
+            { kind: "divider" },
+            metric("Solo", "10"),
+            { kind: "row", items: [metric("R1", "1"), metric("R2", "2")] },
+            { kind: "fold", title: "More", body: [metric("F1", "1"), metric("F2", "2")] },
+            {
+              kind: "tabs",
+              items: [
+                { label: "One", body: [metric("T1", "1"), metric("T2", "2")] },
+                { label: "Two", body: [{ kind: "divider" }] },
+              ],
+            },
+          ],
+        })}
+      />
+    ));
+
+    const groups = [
+      ...view.container.querySelectorAll<HTMLElement>(".view-card__body > .view-card__metrics"),
+    ];
+    expect(groups).toHaveLength(3);
+    expect(
+      groups.map((group) => ({
+        count: group.getAttribute("data-count"),
+        wideLayout: group.getAttribute("data-wide-layout"),
+        wideColumns: group.getAttribute("data-wide-columns"),
+        narrowLayout: group.getAttribute("data-narrow-layout"),
+        narrowColumns: group.getAttribute("data-narrow-columns"),
+        notes: group.getAttribute("data-notes"),
+      })),
+    ).toEqual([
+      {
+        count: "2",
+        wideLayout: "tiles",
+        wideColumns: "2",
+        narrowLayout: "tiles",
+        narrowColumns: "2",
+        notes: "0",
+      },
+      {
+        count: "3",
+        wideLayout: "tiles",
+        wideColumns: "3",
+        narrowLayout: "rows",
+        narrowColumns: "1",
+        notes: "0",
+      },
+      {
+        count: "4",
+        wideLayout: "tiles",
+        wideColumns: "4",
+        narrowLayout: "tiles",
+        narrowColumns: "2",
+        notes: "0",
+      },
+    ]);
+
+    // A single metric and a five-metric run stay full-width with no wrapper.
+    const solo = screen.getByText("Solo").closest<HTMLElement>(".view-card__metric");
+    expect(solo?.parentElement?.classList.contains("view-card__metrics")).toBe(false);
+    expect(screen.getByText("10").closest(".view-card__metrics")).toBeNull();
+    expect(screen.getByText("Five 3").closest(".view-card__metrics")).toBeNull();
+
+    // Explicit row, fold, and tab containers never get a top-level metrics group.
+    expect(view.container.querySelectorAll(".view-card__row .view-card__metrics")).toHaveLength(0);
+    expect(view.container.querySelectorAll(".view-card__fold .view-card__metrics")).toHaveLength(0);
+    expect(
+      view.container.querySelectorAll(".view-card__tabpanel .view-card__metrics"),
+    ).toHaveLength(0);
+  });
+
+  it("switches metric groups between tiles, rows, and stack using text weight thresholds", () => {
+    const longNote = "当前窗口 2027-01-02 00:19 CST 重置";
+    const [body, setBody] = createSignal<unknown[]>([
+      metric("剩余额度", "5%", longNote),
+      metric("已用额度", "95%", longNote),
+      metric("本月额度", "100%", longNote),
+      metric("下月额度", "100%", longNote),
+    ]);
+    const view = render(() => <ViewCard card={cardOf({ title: "Weights", body: body() })} />);
+    const attrs = () => {
+      const group = view.container.querySelector<HTMLElement>(".view-card__metrics");
+      if (!group) throw new Error("missing metrics group");
+      return {
+        wideLayout: group.getAttribute("data-wide-layout"),
+        wideColumns: group.getAttribute("data-wide-columns"),
+        narrowLayout: group.getAttribute("data-narrow-layout"),
+        narrowColumns: group.getAttribute("data-narrow-columns"),
+        notes: group.getAttribute("data-notes"),
+      };
+    };
+
+    // Wide tiles (2x2) because notes fit the wide 36-weight cap, while the
+    // narrow branch falls back to rows above 14.
+    expect(attrs()).toEqual({
+      wideLayout: "tiles",
+      wideColumns: "2",
+      narrowLayout: "rows",
+      narrowColumns: "1",
+      notes: "1",
+    });
+
+    // A long Chinese label also falls back to rows in both branches.
+    flush(() =>
+      setBody([
+        metric("这是一个非常非常长的中文标签超过十四个重量", "5%"),
+        metric("另一个同样很长的中文标签也超过十四个重量", "2%"),
+      ]),
+    );
+    expect(attrs()).toEqual({
+      wideLayout: "rows",
+      wideColumns: "1",
+      narrowLayout: "rows",
+      narrowColumns: "1",
+      notes: "0",
+    });
+
+    // A value over eight weight units uses the stacked variant instead of rows.
+    flush(() => setBody([metric("A", "123456789"), metric("B", "1")]));
+    expect(attrs()).toEqual({
+      wideLayout: "stack",
+      wideColumns: "1",
+      narrowLayout: "stack",
+      narrowColumns: "1",
+      notes: "0",
+    });
+  });
+
+  it("marks only a trailing top-level muted text as a footnote", () => {
+    const [body, setBody] = createSignal<unknown[]>([
+      { kind: "text", text: "Intro" },
+      { kind: "text", text: "Middle", muted: true },
+      { kind: "text", text: "Source", muted: true },
+    ]);
+    const view = render(() => <ViewCard card={cardOf({ title: "Notes", body: body() })} />);
+    const footnotes = () =>
+      [...view.container.querySelectorAll(".view-card__text")].map((element) =>
+        element.classList.contains("view-card__footnote"),
+      );
+
+    expect(footnotes()).toEqual([false, false, true]);
+
+    flush(() => setBody([{ kind: "text", text: "Only muted", muted: true }]));
+    expect(footnotes()).toEqual([false]);
+
+    flush(() =>
+      setBody([
+        { kind: "text", text: "Intro" },
+        { kind: "text", text: "Middle", muted: true },
+        { kind: "detail", label: "After", value: "x" },
+      ]),
+    );
+    expect(footnotes()).toEqual([false, false]);
+  });
+
+  it("wraps consecutive details, badges short notes, and marks prose rows", () => {
+    const longNote = "这是一条超过十个重量单位的说明文字";
+    const view = render(() => (
+      <ViewCard
+        card={cardOf({
+          title: "Plan",
+          body: [
+            { kind: "detail", label: "Decision", value: "A", note: "待拍板" },
+            { kind: "detail", label: "Owner", value: "Ada", note: "推荐 A" },
+            { kind: "detail", label: "Long note", value: "B", note: longNote },
+            { kind: "detail", label: "Prose", value: "A descriptive value", note: "Short" },
+            { kind: "detail", label: "Toned", value: "5%", note: "Short", tone: "warning" },
+            { kind: "detail", label: "No value", note: "Short" },
+            { kind: "detail", label: "Plain", value: "C" },
+          ],
+        })}
+      />
+    ));
+
+    expect(view.container.querySelectorAll(".view-card__details")).toHaveLength(1);
+    expect(view.container.querySelectorAll(".view-card__details .detail-row")).toHaveLength(7);
+
+    const rowOf = (label: string) => {
+      const row = screen.getByText(label).closest<HTMLElement>(".detail-row");
+      if (!row) throw new Error(`missing row for ${label}`);
+      return row;
+    };
+    const noteBadge = (label: string) =>
+      rowOf(label).querySelector<HTMLElement>(".detail-row__note .badge");
+
+    expect(noteBadge("Decision")?.textContent).toBe("待拍板");
+    expect(noteBadge("Decision")?.classList.contains("badge--subtle")).toBe(true);
+    expect(noteBadge("Owner")?.textContent).toBe("推荐 A");
+    expect(noteBadge("Long note")).toBeNull();
+    expect(rowOf("Long note").querySelector(".detail-row__note")?.textContent).toBe(longNote);
+    expect(noteBadge("Prose")).toBeTruthy();
+
+    expect(rowOf("Prose").classList.contains("view-card__detail--prose")).toBe(true);
+    expect(rowOf("Toned").classList.contains("view-card__detail--prose")).toBe(false);
+    expect(rowOf("Toned").classList.contains("view-card__detail--warning")).toBe(true);
+    expect(rowOf("No value").classList.contains("view-card__detail--prose")).toBe(false);
+    expect(noteBadge("No value")).toBeTruthy();
+    expect(rowOf("Plain").classList.contains("view-card__detail--prose")).toBe(false);
+  });
+
+  it("renders warning tones on metric values, detail values, and meters", () => {
+    render(() => (
+      <ViewCard
+        card={cardOf({
+          title: "Warnings",
+          body: [
+            { kind: "metric", label: "Quota", value: "5%", tone: "warning" },
+            { kind: "detail", label: "Limit", value: "5%", tone: "warning" },
+            {
+              kind: "meter",
+              label: "Used",
+              value: 95,
+              max: 100,
+              value_text: "95%",
+              tone: "warning",
+            },
+          ],
+        })}
+      />
+    ));
+
+    const metricValue = document.querySelector<HTMLElement>(".view-card__metric-value");
+    expect(metricValue?.classList.contains("view-card__metric-value--warning")).toBe(true);
+    const detail = screen.getByText("Limit").closest<HTMLElement>(".detail-row");
+    expect(detail?.classList.contains("view-card__detail--warning")).toBe(true);
+    const meter = screen.getByRole("progressbar", { name: "Used" });
+    expect(meter.classList.contains("meter--warning")).toBe(true);
+  });
+
+  it("wraps ISO dates inside metric notes without changing the original characters", () => {
+    const note = "当前窗口 2027-01-02 00:19 CST 重置，下次 2027-01-09";
+    render(() => (
+      <ViewCard
+        card={cardOf({
+          title: "Quota",
+          body: [{ kind: "metric", label: "Remaining", value: "5%", note }],
+        })}
+      />
+    ));
+
+    const dates = [...document.querySelectorAll(".view-card__metric-note-date")].map(
+      (element) => element.textContent,
+    );
+    expect(dates).toEqual(["2027-01-02", "2027-01-09"]);
+    expect(document.querySelector(".view-card__metric-note")?.textContent).toBe(note);
+  });
+});
+
+describe("ViewCard styles", () => {
+  it("keeps the phone shell radius, forced-colors group outline, and warning ink rules", () => {
+    const sheets = readAllSheets();
+    const path = "widgets/answer-cards/ui/ViewCard.css";
+
+    const phone = findRules(
+      ".view-card",
+      { path, layer: "primitives", media: /max-width:\s*560px/ },
+      sheets,
+    );
+    expect(phone.map((rule) => declValue(rule, "border-radius"))).toEqual(["var(--r-card-phone)"]);
+
+    const forced = findRules(
+      ".view-card__metrics",
+      { path, layer: "primitives", media: /forced-colors:\s*active/ },
+      sheets,
+    );
+    expect(forced.map((rule) => declValue(rule, "outline"))).toEqual(["1px solid CanvasText"]);
+
+    const metricWarning = findRules(".view-card__metric-value--warning", { path }, sheets);
+    expect(metricWarning.map((rule) => declValue(rule, "color"))).toEqual(["var(--warning)"]);
+    const detailWarning = findRules(
+      ".view-card__detail--warning .detail-row__value",
+      { path },
+      sheets,
+    );
+    expect(detailWarning.map((rule) => declValue(rule, "color"))).toEqual(["var(--warning)"]);
+
+    const fold = findRules(".view-card__fold", { path }, sheets);
+    expect(fold.map((rule) => declValue(rule, "border-top"))).toContain(
+      "1px solid var(--line-soft)",
+    );
+
+    const noteBadge = findRules(
+      ".detail-row__note .badge",
+      { path: "shared/ui/Badge/Badge.css" },
+      sheets,
+    );
+    expect(noteBadge.map((rule) => declValue(rule, "height"))).toEqual(["auto"]);
+    expect(noteBadge.map((rule) => declValue(rule, "min-height"))).toEqual(["var(--h-badge)"]);
   });
 });
 
