@@ -325,41 +325,6 @@ pub async fn claim_due_deferred_wake(
     deferred_wake(exec, bot, chat, thread).await
 }
 
-/// Conditionally restores one just-claimed deferred wake back to `Pending`
-/// when `RunQueued` append fails. Matches only while the row is still `Fired`
-/// at `claimed_at`, so a newer reschedule, cancel, or reset is never clobbered.
-pub async fn restore_claimed_deferred_wake(
-    exec: &mut DbExec<'_>,
-    bot: Id,
-    chat: Id,
-    thread: Option<Id>,
-    expected_due_at: Timestamp,
-    claimed_at: Timestamp,
-) -> Result<bool, StoreError> {
-    let key = thread_key(thread);
-    let mut q = exec.sql();
-    q.push("UPDATE deferred_wakes SET status = 'pending', due_at = ")
-        .bind(expected_due_at.as_microseconds())
-        .push(
-            ", consecutive_wakes = CASE WHEN consecutive_wakes > 0 THEN consecutive_wakes - 1 ELSE 0 END \
-             WHERE ",
-        )
-        .where_space()
-        .push("bot_id = ")
-        .bind(bot)
-        .push(" AND chat_id = ")
-        .bind(chat)
-        .push(" AND thread_key = ")
-        .bind(key.as_str())
-        .push(" AND status = 'fired' AND updated_at = ")
-        .bind(claimed_at.as_microseconds());
-    let updated = exec.execute(q).await?;
-    if updated > 0 && exec.dialect().is_postgres() {
-        nudge_postgres_space_wakeup(exec, expected_due_at).await?;
-    }
-    Ok(updated > 0)
-}
-
 /// Cancels `Pending` deferred wakes in `(chat, thread)` (optionally narrowed to
 /// one Bot and/or excluding wakes scheduled by `exclude_origin_run`). Rows with
 /// `consecutive_wakes == 0` are deleted; rows with a non-zero consecutive wake

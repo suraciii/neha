@@ -33,12 +33,13 @@ pub use routing::{
 };
 pub use write::{
     AppendPlanner, AppendRequest, AppendResult, CommandRecord, Confirmation, ContinuationWrite,
-    InboundClaim, MAX_LIBRARY_PINS_PER_SCOPE, MAX_REASONING_BYTES, MAX_REASONING_PREVIEW_CHARS,
-    MemberQuotaWrite, PlannedAppend, PruneEventsReport, QuotaPolicyWrite, ReasoningRow,
-    ReasoningSummary, ReasoningWrite, RunMetadataWrite, SecretWrite, StoredChannelConnection,
-    StoredChannelDeliveredCard, StoredChannelMissedNotice, StoredPushSubscription, StoredReasoning,
-    StoredRunMetadata, StoredVaultValue, ThreadReadClear, VaultValueWrite, WakeupBaseProvider,
-    WakeupContext, thinking_level_from_text, thinking_level_to_text,
+    DeferredWakeClaim, InboundClaim, MAX_LIBRARY_PINS_PER_SCOPE, MAX_REASONING_BYTES,
+    MAX_REASONING_PREVIEW_CHARS, MemberQuotaWrite, PlannedAppend, PruneEventsReport,
+    QuotaPolicyWrite, ReasoningRow, ReasoningSummary, ReasoningWrite, RunMetadataWrite,
+    SecretWrite, StoredChannelConnection, StoredChannelDeliveredCard, StoredChannelMissedNotice,
+    StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredVaultValue, ThreadReadClear,
+    VaultValueWrite, WakeupBaseProvider, WakeupContext, thinking_level_from_text,
+    thinking_level_to_text,
 };
 
 use std::collections::HashMap;
@@ -546,11 +547,28 @@ pub trait ChannelStore: Send + Sync {
         max_per_connection: usize,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
 
-    /// Atomically reads (oldest first) and clears all missed notices for one connection.
-    fn take_channel_missed_notices(
+    /// Reads all missed notices for one connection (oldest first) without
+    /// removing them, so a failed digest send can retry on the next inbound
+    /// message.
+    fn channel_missed_notices(
         &self,
         connection: Id,
     ) -> BoxFuture<'_, Result<Vec<StoredChannelMissedNotice>, StoreError>>;
+
+    /// Removes the named missed notices of one connection after a successful
+    /// digest send.
+    fn delete_channel_missed_notices(
+        &self,
+        connection: Id,
+        ids: Vec<Id>,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+
+    /// Deletes inbound-message receipts older than `ttl_days` before `now`.
+    fn prune_expired_channel_inbound(
+        &self,
+        ttl_days: u32,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<u64, StoreError>>;
 
     /// Reads one User's persisted UI locale (`en-US` / `zh-CN`), if synced.
     fn user_locale(&self, user: Id) -> BoxFuture<'_, Result<Option<String>, StoreError>>;
@@ -962,23 +980,6 @@ pub trait DeferredWakeStore: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
-    /// Conditionally restores one just-claimed deferred wake back to `Pending`
-    /// with its prior `due_at` and decremented `consecutive_wakes` when
-    /// `RunQueued` append fails. Matches only while the row is still `Fired`
-    /// at `claimed_at`, so a newer reschedule, cancel, or reset is never
-    /// clobbered. Returns `true` when the row was restored.
-    fn restore_claimed_deferred_wake(
-        &self,
-        bot: Id,
-        chat: Id,
-        thread: Option<Id>,
-        expected_due_at: neha::time::Timestamp,
-        claimed_at: neha::time::Timestamp,
-    ) -> BoxFuture<'_, Result<bool, StoreError>> {
-        let _ = (bot, chat, thread, expected_due_at, claimed_at);
-        Box::pin(async { Ok(false) })
-    }
-
     /// Cancels `Pending` deferred wakes in `(chat, thread)` (optionally
     /// narrowed to one Bot and/or excluding wakes scheduled by
     /// `exclude_origin_run`), keeping `consecutive_wakes` if non-zero. Returns
@@ -1189,6 +1190,22 @@ pub trait RecordBackend:
     ) -> BoxFuture<'_, Result<PlannedAppend, StoreError>>;
 
     fn last_seq(&self) -> BoxFuture<'_, Result<Seq, StoreError>>;
+
+    /// Reads one named outbound follower's persisted Record cursor from the
+    /// Space's `meta` key-value table, or `None` when it has never persisted
+    /// one.
+    fn follower_cursor<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Seq>, StoreError>>;
+
+    /// Persists one named outbound follower's Record cursor in the Space's
+    /// `meta` key-value table. The stored cursor never moves backwards.
+    fn set_follower_cursor<'a>(
+        &'a self,
+        name: &'a str,
+        seq: Seq,
+    ) -> BoxFuture<'a, Result<(), StoreError>>;
 
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>>;
 

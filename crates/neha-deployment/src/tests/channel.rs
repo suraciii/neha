@@ -2461,7 +2461,7 @@ async fn pr4b_persisted_delivered_cards_cross_client_telegram_edit_missed_digest
         server
             .store
             .channels()
-            .take_channel_missed_notices(wx_conn_id)
+            .channel_missed_notices(wx_conn_id)
             .await
             .unwrap()
             .is_empty()

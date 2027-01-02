@@ -1896,36 +1896,6 @@ impl DeferredWakeStore for PostgresStore {
         })
     }
 
-    fn restore_claimed_deferred_wake(
-        &self,
-        bot: Id,
-        chat: Id,
-        thread: Option<Id>,
-        expected_due_at: neha::time::Timestamp,
-        claimed_at: neha::time::Timestamp,
-    ) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async move {
-            self.serialized_deferred_wake_mutator(
-                move |mut exec| {
-                    Box::pin(async move {
-                        deferred_wake::restore_claimed_deferred_wake(
-                            &mut exec,
-                            bot,
-                            chat,
-                            thread,
-                            expected_due_at,
-                            claimed_at,
-                        )
-                        .await
-                    })
-                },
-                |restored| *restored,
-            )
-            .await
-            .map_err(StoreError::from)
-        })
-    }
-
     fn cancel_pending_deferred_wakes(
         &self,
         chat: Id,

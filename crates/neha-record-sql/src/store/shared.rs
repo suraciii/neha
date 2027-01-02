@@ -546,14 +546,46 @@ macro_rules! common_channel_methods {
     }
 
 
-    fn take_channel_missed_notices(
+    fn channel_missed_notices(
         &self,
         connection: Id,
     ) -> BoxFuture<'_, Result<Vec<super::StoredChannelMissedNotice>, StoreError>> {
         Box::pin(async move {
-            self.serialized_fenced_write_op(move |mut exec| {
+            self.read_op(move |mut exec| {
+                Box::pin(async move { channel::channel_missed_notices(&mut exec, connection).await })
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn delete_channel_missed_notices(
+        &self,
+        connection: Id,
+        ids: Vec<Id>,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.fenced_aux_write_op(move |mut exec| {
                 Box::pin(async move {
-                    channel::take_channel_missed_notices(&mut exec, connection).await
+                    channel::delete_channel_missed_notices(&mut exec, connection, &ids).await
+                })
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn prune_expired_channel_inbound(
+        &self,
+        ttl_days: u32,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(async move {
+            let ttl_us = i64::from(ttl_days).saturating_mul(86_400_000_000);
+            let cutoff_us = now.as_microseconds().saturating_sub(ttl_us);
+            self.fenced_aux_write_op(move |mut exec| {
+                Box::pin(async move {
+                    channel::prune_expired_channel_inbound(&mut exec, cutoff_us).await
                 })
             })
             .await
@@ -1277,6 +1309,28 @@ macro_rules! common_record_backend_methods {
         })
     }
 
+    fn follower_cursor<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<Seq>, StoreError>> {
+        let name = name.to_owned();
+        Box::pin(async move {
+            self.read_op(move |mut exec| {
+                Box::pin(async move { auxiliary::read_follower_cursor(&mut exec, &name).await })
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn set_follower_cursor<'a>(&'a self, name: &'a str, seq: Seq) -> BoxFuture<'a, Result<(), StoreError>> {
+        let name = name.to_owned();
+        Box::pin(async move {
+            self.fenced_aux_write_op(move |mut exec| {
+                Box::pin(async move { auxiliary::write_follower_cursor(&mut exec, &name, seq).await })
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
 
     fn push_subscriptions(&self) -> BoxFuture<'_, Result<Vec<StoredPushSubscription>, StoreError>> {
         Box::pin(async move {
@@ -1900,33 +1954,6 @@ macro_rules! common_deferred_wake_methods {
                             thread,
                             expected_due_at,
                             now,
-                        )
-                        .await
-                    })
-                })
-                .await
-                .map_err(StoreError::from)
-            })
-        }
-
-        fn restore_claimed_deferred_wake(
-            &self,
-            bot: Id,
-            chat: Id,
-            thread: Option<Id>,
-            expected_due_at: neha::time::Timestamp,
-            claimed_at: neha::time::Timestamp,
-        ) -> BoxFuture<'_, Result<bool, StoreError>> {
-            Box::pin(async move {
-                self.fenced_aux_write_op(move |mut exec| {
-                    Box::pin(async move {
-                        deferred_wake::restore_claimed_deferred_wake(
-                            &mut exec,
-                            bot,
-                            chat,
-                            thread,
-                            expected_due_at,
-                            claimed_at,
                         )
                         .await
                     })

@@ -49,6 +49,9 @@ pub enum StoreError {
     /// A command was not claimed before its result was settled.
     #[error("command {0} was not claimed")]
     UnclaimedCommand(Id),
+    /// A deferred wake was no longer pending when its firing append ran.
+    #[error("the deferred wake is no longer pending")]
+    DeferredWakeUnavailable,
     /// An event does not fit its kind's schema.
     #[error("invalid event: {0}")]
     InvalidEvent(String),
